@@ -31,6 +31,7 @@ const verifyWebhookSignature = (rawBody, receivedSignature) => {
 const razorpayWebhook = async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
+    const webhookEventId = req.headers["x-razorpay-event-id"];
 
     if (!signature) {
       return res.status(400).json({
@@ -55,6 +56,10 @@ const razorpayWebhook = async (req, res) => {
     const payload = JSON.parse(rawBody.toString("utf8"));
 
     const event = payload.event;
+
+    if (!webhookEventId) {
+      console.warn("Razorpay webhook event ID missing");
+    }
 
     console.log("Razorpay webhook:", event);
 
@@ -88,6 +93,18 @@ const razorpayWebhook = async (req, res) => {
       }
 
       // ==================================
+      // WEBHOOK IDEMPOTENCY
+      // ==================================
+
+      if (webhookEventId && payment.webhookEventId === webhookEventId) {
+        console.log("Duplicate Razorpay webhook ignored:", webhookEventId);
+
+        return res.status(200).json({
+          success: true,
+          message: "Webhook already processed",
+        });
+      }
+      // ==================================
       // IDEMPOTENCY
       // ==================================
       // If the payment is already PAID
@@ -104,6 +121,11 @@ const razorpayWebhook = async (req, res) => {
       payment.status = "PAID";
 
       payment.razorpayPaymentId = razorpayPaymentId;
+
+      if (webhookEventId) {
+        payment.webhookEventId = webhookEventId;
+        payment.webhookProcessedAt = new Date();
+      }
 
       await payment.save();
 

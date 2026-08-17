@@ -45,6 +45,18 @@ const paymentSchema = new mongoose.Schema(
       default: null,
     },
 
+    webhookEventId: {
+      type: String,
+      default: null,
+      unique: true,
+      sparse: true,
+    },
+
+    webhookProcessedAt: {
+      type: Date,
+      default: null,
+    },
+
     status: {
       type: String,
       enum: ["CREATED", "PAID", "FAILED", "REFUNDED"],
