@@ -1,5 +1,7 @@
+const mongoose = require("mongoose");
 const Payment = require("../models/Payment");
 const SeatLock = require("../models/SeatLock");
+const Booking = require("../models/Booking");
 const Trip = require("../models/Trip");
 const Fare = require("../models/Fare");
 const { emitSeatUpdate } = require("../socket/seatSocket");
@@ -368,102 +370,159 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Create confirmed booking
-    // ----------------------------------
+    // ======================================
+    // ATOMIC BOOKING CONFIRMATION
+    // ======================================
 
-    const booking = await require("../models/Booking").create({
-      bookingNumber: generateBookingNumber(),
+    const session = await mongoose.startSession();
 
-      customer: req.user.id,
+    let booking;
+    let bookingAlreadyExists = false;
 
-      trip: trip._id,
+    try {
+      await session.withTransaction(async () => {
+        // ----------------------------------
+        // Re-check payment inside transaction
+        // ----------------------------------
 
-      seatNumber: lock.seatNumber,
+        const paymentInTransaction = await Payment.findOne({
+          _id: payment._id,
+        }).session(session);
 
-      boardingStop: boardingStop._id,
+        if (!paymentInTransaction) {
+          throw new Error("PAYMENT_NOT_FOUND");
+        }
 
-      droppingStop: droppingStop._id,
+        // ----------------------------------
+        // If another request already created
+        // the booking, use that booking
+        // ----------------------------------
 
-      boardingSequence: lock.boardingSequence,
+        if (paymentInTransaction.booking) {
+          const existingBooking = await Booking.findById(
+            paymentInTransaction.booking,
+          ).session(session);
 
-      droppingSequence: lock.droppingSequence,
+          if (existingBooking) {
+            booking = existingBooking;
+            bookingAlreadyExists = true;
+            return;
+          }
+        }
 
-      fare: fare.amount,
+        // ----------------------------------
+        // Create booking
+        // ----------------------------------
 
-      status: "CONFIRMED",
+        const bookings = await Booking.create(
+          [
+            {
+              bookingNumber: generateBookingNumber(),
 
-      paymentStatus: "PAID",
+              customer: req.user.id,
 
-      bookingType: "ONLINE",
-    });
+              trip: trip._id,
 
-    // ----------------------------------
-    // Update payment
-    // ----------------------------------
+              seatNumber: lock.seatNumber,
 
-    payment.booking = booking._id;
+              boardingStop: boardingStop._id,
 
-    payment.razorpayPaymentId = razorpayPaymentId;
+              droppingStop: droppingStop._id,
 
-    payment.razorpaySignature = razorpaySignature;
+              boardingSequence: lock.boardingSequence,
 
-    payment.status = "PAID";
+              droppingSequence: lock.droppingSequence,
 
-    await payment.save();
+              fare: fare.amount,
 
+              status: "CONFIRMED",
+
+              paymentStatus: "PAID",
+
+              bookingType: "ONLINE",
+
+              paymentMethod: "RAZORPAY",
+            },
+          ],
+          {
+            session,
+          },
+        );
+
+        booking = bookings[0];
+
+        // ----------------------------------
+        // Update payment
+        // ----------------------------------
+
+        paymentInTransaction.booking = booking._id;
+
+        paymentInTransaction.razorpayPaymentId = razorpayPaymentId;
+
+        paymentInTransaction.razorpaySignature = razorpaySignature;
+
+        paymentInTransaction.status = "PAID";
+
+        await paymentInTransaction.save({
+          session,
+        });
+
+        // ----------------------------------
+        // Delete seat lock
+        // ----------------------------------
+
+        await SeatLock.deleteOne(
+          {
+            _id: lock._id,
+            customer: req.user.id,
+          },
+          {
+            session,
+          },
+        );
+      });
+    } finally {
+      await session.endSession();
+    }
     // ======================================
     // CREATE CUSTOMER NOTIFICATIONS
     // ======================================
 
-    await createNotification({
-      user: booking.customer,
+    if (!bookingAlreadyExists) {
+      await createNotification({
+        user: booking.customer,
+        type: "PAYMENT_SUCCESS",
+        title: "Payment successful",
+        message: `Payment for booking ${booking.bookingNumber} was successful.`,
+        booking: booking._id,
+        trip: trip._id,
+      });
 
-      type: "PAYMENT_SUCCESS",
+      await createNotification({
+        user: booking.customer,
+        type: "BOOKING_CONFIRMED",
+        title: "Booking confirmed",
+        message: `Your booking ${booking.bookingNumber} has been confirmed.`,
+        booking: booking._id,
+        trip: trip._id,
+      });
 
-      title: "Payment successful",
-
-      message: `Payment for booking ${booking.bookingNumber} was successful.`,
-
-      booking: booking._id,
-
-      trip: trip._id,
-    });
-
-    await createNotification({
-      user: booking.customer,
-
-      type: "BOOKING_CONFIRMED",
-
-      title: "Booking confirmed",
-
-      message: `Your booking ${booking.bookingNumber} has been confirmed.`,
-
-      booking: booking._id,
-
-      trip: trip._id,
-    });
-
-    await createNotification({
-      user: booking.customer,
-
-      type: "TICKET_GENERATED",
-
-      title: "Ticket generated",
-
-      message: `Your ticket for booking ${booking.bookingNumber} is ready.`,
-
-      booking: booking._id,
-
-      trip: trip._id,
-    });
+      await createNotification({
+        user: booking.customer,
+        type: "TICKET_GENERATED",
+        title: "Ticket generated",
+        message: `Your ticket for booking ${booking.bookingNumber} is ready.`,
+        booking: booking._id,
+        trip: trip._id,
+      });
+    }
     // ----------------------------------
     // Delete lock
     // ----------------------------------
 
-    await SeatLock.deleteOne({
-      _id: lock._id,
-    });
+    // await SeatLock.deleteOne({
+    //   _id: lock._id,
+    // });
 
     emitSeatUpdate({
       tripId: trip._id,
