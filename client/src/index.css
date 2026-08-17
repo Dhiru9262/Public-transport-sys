@@ -3336,3 +3336,10 @@ a {
     max-height: calc(100vh - 150px);
   }
 }
+.fare-locked-message {
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  opacity: 0.85;
+}

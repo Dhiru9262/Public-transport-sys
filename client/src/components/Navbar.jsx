@@ -39,7 +39,12 @@ const Navbar = () => {
               </>
             )}
 
-            {user?.role === "CUSTOMER" && <NotificationBell />}
+            {user?.role === "OWNER" && (
+              <>
+                <Link to="/owner/trips">My Trips</Link>
+              </>
+            )}
+            <NotificationBell />
 
             <button className="nav-logout" onClick={logout}>
               Logout

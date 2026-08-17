@@ -173,6 +173,7 @@ const OwnerFareManagement = () => {
     );
   }
 
+  const canEditFares = trip.status === "FARE_PENDING";
   // ======================================
   // RENDER
   // ======================================
@@ -281,6 +282,7 @@ const OwnerFareManagement = () => {
                   type="number"
                   min="0"
                   value={fare.amount ?? ""}
+                  disabled={!canEditFares}
                   onChange={(event) =>
                     handleFareChange(
                       fare.fromStop.id,
@@ -304,14 +306,23 @@ const OwnerFareManagement = () => {
             Back to Trips
           </Link>
 
-          <button
-            type="button"
-            className="primary-button"
-            onClick={handleSave}
-            disabled={saving || fares.length === 0}
-          >
-            {saving ? "Saving..." : "Save Fares"}
-          </button>
+          {canEditFares && (
+            <button
+              type="button"
+              className="primary-button"
+              onClick={handleSave}
+              disabled={saving || fares.length === 0}
+            >
+              {saving ? "Saving..." : "Save Fares"}
+            </button>
+          )}
+
+          {!canEditFares && (
+            <div className="fare-locked-message">
+              ✓ Fares configured. This trip is scheduled and fares cannot be
+              changed.
+            </div>
+          )}
         </div>
       </section>
     </main>

@@ -60,12 +60,15 @@ const App = () => {
             </Route>
 
             {/* owner  */}
-            <Route path="/owner/trips" element={<OwnerTrips />} />
+            {/* OWNER */}
+            <Route element={<RoleRoute allowedRoles={["OWNER"]} />}>
+              <Route path="/owner/trips" element={<OwnerTrips />} />
 
-            <Route
-              path="/owner/trips/:tripId/fares"
-              element={<OwnerFareManagement />}
-            />
+              <Route
+                path="/owner/trips/:tripId/fares"
+                element={<OwnerFareManagement />}
+              />
+            </Route>
 
             {/* CUSTOMER */}
             <Route element={<RoleRoute allowedRoles={["CUSTOMER"]} />}>

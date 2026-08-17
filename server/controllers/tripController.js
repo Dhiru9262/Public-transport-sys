@@ -8,7 +8,7 @@ const SeatLock = require("../models/SeatLock");
 const { generateSeatNumbers } = require("../services/vehicleSeatService");
 
 const { segmentsOverlap } = require("../services/seatLockService");
-
+const { timeToMinutes, timesOverlap } = require("../utils/timeUtils");
 // =========================
 // CREATE TRIP
 // =========================
@@ -19,10 +19,35 @@ const createTrip = async (req, res) => {
       req.body;
 
     // Basic validation
-    if (!route || !vehicle || !driver || !date || !departureTime) {
+    const departureMinutes = timeToMinutes(departureTime);
+    const arrivalMinutes = timeToMinutes(arrivalTime);
+
+    if (departureMinutes === null || arrivalMinutes === null) {
       return res.status(400).json({
         success: false,
-        message: "Route, vehicle, driver, date and departure time are required",
+        message:
+          "Invalid departure or arrival time. Use formats like 10:00 AM or 22:00",
+      });
+    }
+
+    if (departureMinutes >= arrivalMinutes) {
+      return res.status(400).json({
+        success: false,
+        message: "Arrival time must be after departure time",
+      });
+    }
+    if (
+      !route ||
+      !vehicle ||
+      !driver ||
+      !date ||
+      !departureTime ||
+      !arrivalTime
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Route, vehicle, driver, date, departure time and arrival time are required",
       });
     }
 
@@ -80,6 +105,48 @@ const createTrip = async (req, res) => {
       });
     }
 
+    //
+    // ======================================
+    // CHECK VEHICLE / DRIVER TIME CONFLICT
+    // ======================================
+
+    const existingTrips = await Trip.find({
+      date: new Date(date),
+      $or: [{ vehicle }, { driver }],
+      status: {
+        $nin: ["CANCELLED"],
+      },
+    }).select("vehicle driver departureTime arrivalTime");
+
+    for (const existingTrip of existingTrips) {
+      const sameVehicle =
+        existingTrip.vehicle.toString() === vehicle.toString();
+
+      const sameDriver = existingTrip.driver.toString() === driver.toString();
+
+      const overlapping = timesOverlap(
+        existingTrip.departureTime,
+        existingTrip.arrivalTime,
+        departureTime,
+        arrivalTime,
+      );
+
+      if (overlapping && sameVehicle) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This vehicle is already assigned to another trip during this time",
+        });
+      }
+
+      if (overlapping && sameDriver) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This driver is already assigned to another trip during this time",
+        });
+      }
+    }
     // Create trip
     const trip = await Trip.create({
       route,
@@ -115,52 +182,45 @@ const createTrip = async (req, res) => {
 // GET ALL TRIPS
 // =========================
 
-const getTrip = async (req, res) => {
+const getTrips = async (req, res) => {
   try {
-    const trip = await Trip.findById(req.params.id)
+    let filter = {};
+
+    // Owner can only see trips
+    // involving their vehicles
+    if (req.user.role === "OWNER") {
+      const ownerVehicles = await Vehicle.find({
+        owner: req.user.id,
+      }).select("_id");
+
+      const vehicleIds = ownerVehicles.map((vehicle) => vehicle._id);
+
+      filter.vehicle = {
+        $in: vehicleIds,
+      };
+    }
+
+    // Agent can only see trips
+    // assigned to that driver
+    if (req.user.role === "AGENT") {
+      filter.driver = req.user.id;
+    }
+
+    const trips = await Trip.find(filter)
       .populate("route")
       .populate("vehicle")
-      .populate("driver", "name email phone role status");
-
-    if (!trip) {
-      return res.status(404).json({
-        success: false,
-        message: "Trip not found",
+      .populate("driver", "name email phone role status")
+      .sort({
+        date: 1,
       });
-    }
-
-    // ======================================
-    // OWNER ACCESS CHECK
-    // ======================================
-
-    if (req.user.role === "OWNER") {
-      if (!trip.vehicle || trip.vehicle.owner?.toString() !== req.user.id) {
-        return res.status(403).json({
-          success: false,
-          message: "You do not have access to this trip",
-        });
-      }
-    }
-
-    // ======================================
-    // AGENT ACCESS CHECK
-    // ======================================
-
-    if (req.user.role === "AGENT") {
-      if (!trip.driver || trip.driver._id.toString() !== req.user.id) {
-        return res.status(403).json({
-          success: false,
-          message: "You do not have access to this trip",
-        });
-      }
-    }
 
     res.status(200).json({
       success: true,
-      trip,
+      count: trips.length,
+      trips,
     });
   } catch (error) {
-    console.error("Get trip error:", error);
+    console.error("Get trips error:", error);
 
     res.status(500).json({
       success: false,
