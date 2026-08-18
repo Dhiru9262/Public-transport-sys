@@ -17,10 +17,37 @@ const driverRoutes = require("./routes/driverRoutes");
 const { razorpayWebhook } = require("./controllers/razorpayWebhookController");
 const userRoutes = require("./routes/userRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
+
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const app = express();
+app.use(helmet());
 
 // Middlewares
-app.use(cors());
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests without an Origin header
+      // such as Postman/server-to-server requests.
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(new Error("Not allowed by CORS"));
+    },
+
+    credentials: true,
+  }),
+);
 
 // ======================================
 // RAZORPAY WEBHOOK
@@ -35,7 +62,28 @@ app.post(
   razorpayWebhook,
 );
 
-app.use(express.json());
+app.use(
+  express.json({
+    limit: "1mb",
+  }),
+);
+
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+
+  max: 300,
+
+  standardHeaders: true,
+
+  legacyHeaders: false,
+
+  message: {
+    success: false,
+    message: "Too many requests. Please try again later.",
+  },
+});
+
+app.use("/api", apiLimiter);
 
 // routes
 app.use("/api/auth", authRoutes);

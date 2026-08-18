@@ -44,12 +44,9 @@ const paymentSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
-
     webhookEventId: {
       type: String,
-      default: null,
-      unique: true,
-      sparse: true,
+      default: undefined,
     },
 
     webhookProcessedAt: {
@@ -59,7 +56,7 @@ const paymentSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["CREATED", "PAID", "FAILED", "REFUNDED"],
+      enum: ["CREATED", "PAID", "FAILED", "EXPIRED", "REFUNDED"],
       default: "CREATED",
     },
 
@@ -80,6 +77,18 @@ const paymentSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+  },
+);
+
+paymentSchema.index(
+  { webhookEventId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      webhookEventId: {
+        $type: "string",
+      },
+    },
   },
 );
 

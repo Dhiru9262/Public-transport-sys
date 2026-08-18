@@ -7,6 +7,7 @@ const connectDB = require("./config/db.js");
 const { initializeSocket } = require("./socket");
 
 const { releaseExpiredSeatLocks } = require("./services/seatLockService");
+const { startPaymentCleanupJob } = require("./jobs/paymentCleanupJob");
 
 const PORT = process.env.PORT || 5000;
 
@@ -23,6 +24,7 @@ const startServer = async () => {
     console.log(`Socket.IO running on port ${PORT}`);
   });
 
+  startPaymentCleanupJob();
   // ======================================
   // EXPIRED SEAT LOCK CHECKER
   // ======================================
