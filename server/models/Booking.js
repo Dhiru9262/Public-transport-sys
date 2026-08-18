@@ -108,4 +108,25 @@ const bookingSchema = new mongoose.Schema(
   },
 );
 
+bookingSchema.index({
+  trip: 1,
+  seatNumber: 1,
+  status: 1,
+});
+
+bookingSchema.index({
+  customer: 1,
+  createdAt: -1,
+});
+
+bookingSchema.index({
+  trip: 1,
+  status: 1,
+});
+
+bookingSchema.index({
+  customer: 1,
+  status: 1,
+});
+
 module.exports = mongoose.model("Booking", bookingSchema);

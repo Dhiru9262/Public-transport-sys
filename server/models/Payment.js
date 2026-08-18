@@ -91,5 +91,12 @@ paymentSchema.index(
     },
   },
 );
-
+paymentSchema.index({
+  status: 1,
+  createdAt: 1,
+});
+paymentSchema.index({
+  customer: 1,
+  createdAt: -1,
+});
 module.exports = mongoose.model("Payment", paymentSchema);

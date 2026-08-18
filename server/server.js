@@ -1,6 +1,7 @@
 const http = require("http");
 
 const app = require("./app");
+const { validateEnv } = require("./config/env");
 
 const connectDB = require("./config/db.js");
 
@@ -12,6 +13,7 @@ const { startPaymentCleanupJob } = require("./jobs/paymentCleanupJob");
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
+  validateEnv();
   await connectDB();
 
   const httpServer = http.createServer(app);

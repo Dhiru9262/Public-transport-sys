@@ -52,4 +52,23 @@ const tripSchema = new mongoose.Schema(
   },
 );
 
+tripSchema.index({
+  driver: 1,
+  date: 1,
+});
+
+tripSchema.index({
+  vehicle: 1,
+  date: 1,
+});
+
+tripSchema.index({
+  route: 1,
+  date: 1,
+});
+
+tripSchema.index({
+  date: 1,
+  status: 1,
+});
 module.exports = mongoose.model("Trip", tripSchema);

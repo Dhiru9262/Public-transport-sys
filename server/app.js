@@ -20,6 +20,8 @@ const notificationRoutes = require("./routes/notificationRoutes");
 
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
+const errorHandler = require("./middleware/errorMiddleware");
+
 const app = express();
 app.use(helmet());
 
@@ -108,5 +110,15 @@ app.get("/", (req, res) => {
     message: "Public Transport API is running",
   });
 });
+
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    success: true,
+    status: "healthy",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use(errorHandler);
 
 module.exports = app;

@@ -49,4 +49,15 @@ seatLockSchema.index(
   },
 );
 
+seatLockSchema.index({
+  trip: 1,
+  seatNumber: 1,
+  expiresAt: 1,
+});
+seatLockSchema.index({
+  customer: 1,
+  trip: 1,
+  expiresAt: 1,
+});
+
 module.exports = mongoose.model("SeatLock", seatLockSchema);
