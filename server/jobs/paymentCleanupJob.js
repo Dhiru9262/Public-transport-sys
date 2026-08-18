@@ -11,11 +11,13 @@ const startPaymentCleanupJob = () => {
   expireAbandonedPayments();
 
   // Then check every minute
-  setInterval(() => {
+  const paymentCleanupInterval = setInterval(() => {
     expireAbandonedPayments();
   }, 60 * 1000);
 
   console.log("Payment cleanup job started");
+
+  return paymentCleanupInterval;
 };
 
 module.exports = {
