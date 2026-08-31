@@ -1,17 +1,91 @@
 const Trip = require("../models/Trip");
 const Fare = require("../models/Fare");
 
-// =========================
+// ======================================
+// FIND STOP TIMING
+// ======================================
+
+const findStopTiming = (trip, stopId) => {
+  if (!Array.isArray(trip.stopTimings) || trip.stopTimings.length === 0) {
+    return null;
+  }
+
+  return trip.stopTimings.find(
+    (timing) => timing.stop?.toString() === stopId.toString(),
+  );
+};
+
+// ======================================
+// GET STOP DEPARTURE
+// ======================================
+
+const getStopDepartureTime = (trip, stop) => {
+  const timing = findStopTiming(trip, stop._id);
+
+  if (timing?.departureTime) {
+    return timing.departureTime;
+  }
+
+  if (timing?.arrivalTime) {
+    return timing.arrivalTime;
+  }
+
+  // Backward compatibility
+  return trip.departureTime;
+};
+
+// ======================================
+// GET STOP ARRIVAL
+// ======================================
+
+const getStopArrivalTime = (trip, stop) => {
+  const timing = findStopTiming(trip, stop._id);
+
+  if (timing?.arrivalTime) {
+    return timing.arrivalTime;
+  }
+
+  if (timing?.departureTime) {
+    return timing.departureTime;
+  }
+
+  // Backward compatibility
+  return trip.arrivalTime;
+};
+
+// ======================================
+// BUILD COMPLETE STOP SCHEDULE
+// ======================================
+
+const buildStopSchedule = (trip) => {
+  const routeStops = trip.route?.stops || [];
+
+  return routeStops.map((stop) => {
+    const timing = findStopTiming(trip, stop._id);
+
+    return {
+      stopId: stop._id,
+      name: stop.name,
+      sequence: stop.sequence,
+
+      arrivalTime: timing?.arrivalTime || null,
+
+      departureTime: timing?.departureTime || null,
+    };
+  });
+};
+
+// ======================================
 // SEARCH TRIPS
-// =========================
+// ======================================
 
 const searchTrips = async (req, res) => {
   try {
     const { fromStop, toStop, date } = req.query;
 
-    // -------------------------
-    // Validate input
-    // -------------------------
+    // ----------------------------------
+    // Validate
+    // ----------------------------------
 
     if (!fromStop || !toStop || !date) {
       return res.status(400).json({
@@ -20,13 +94,21 @@ const searchTrips = async (req, res) => {
       });
     }
 
-    // -------------------------
+    // ----------------------------------
     // Validate date
-    // -------------------------
+    // ----------------------------------
 
     const searchDate = new Date(date);
 
+    if (isNaN(searchDate.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid date",
+      });
+    }
+
     const today = new Date();
+
     today.setHours(0, 0, 0, 0);
 
     if (searchDate < today) {
@@ -36,24 +118,17 @@ const searchTrips = async (req, res) => {
       });
     }
 
-    if (isNaN(searchDate.getTime())) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid date",
-      });
-    }
-
-    // Start of selected date
     const startOfDay = new Date(date);
+
     startOfDay.setHours(0, 0, 0, 0);
 
-    // End of selected date
     const endOfDay = new Date(date);
+
     endOfDay.setHours(23, 59, 59, 999);
 
-    // -------------------------
-    // Find scheduled trips
-    // -------------------------
+    // ----------------------------------
+    // Find trips
+    // ----------------------------------
 
     const trips = await Trip.find({
       date: {
@@ -74,10 +149,6 @@ const searchTrips = async (req, res) => {
 
     const results = [];
 
-    // -------------------------
-    // Check each trip
-    // -------------------------
-
     for (const trip of trips) {
       const stops = trip.route.stops;
 
@@ -93,23 +164,18 @@ const searchTrips = async (req, res) => {
         (stop) => stop.name.trim().toLowerCase() === requestedToStop,
       );
 
-      // Stop doesn't belong to route
       if (!boardingStop || !droppingStop) {
         continue;
       }
 
-      // -------------------------
-      // Important:
-      // FROM must come before TO
-      // -------------------------
-
+      // FROM must be before TO
       if (boardingStop.sequence >= droppingStop.sequence) {
         continue;
       }
 
-      // -------------------------
-      // Find exact fare
-      // -------------------------
+      // --------------------------------
+      // Fare
+      // --------------------------------
 
       const fare = await Fare.findOne({
         trip: trip._id,
@@ -117,10 +183,17 @@ const searchTrips = async (req, res) => {
         toStop: droppingStop._id,
       });
 
-      // No configured fare
       if (!fare) {
         continue;
       }
+
+      // --------------------------------
+      // Customer-specific times
+      // --------------------------------
+
+      const customerDepartureTime = getStopDepartureTime(trip, boardingStop);
+
+      const customerArrivalTime = getStopArrivalTime(trip, droppingStop);
 
       results.push({
         tripId: trip._id,
@@ -134,12 +207,22 @@ const searchTrips = async (req, res) => {
           id: boardingStop._id,
           name: boardingStop.name,
           sequence: boardingStop.sequence,
+
+          arrivalTime:
+            findStopTiming(trip, boardingStop._id)?.arrivalTime || null,
+
+          departureTime: customerDepartureTime,
         },
 
         droppingStop: {
           id: droppingStop._id,
           name: droppingStop.name,
           sequence: droppingStop.sequence,
+
+          arrivalTime: customerArrivalTime,
+
+          departureTime:
+            findStopTiming(trip, droppingStop._id)?.departureTime || null,
         },
 
         vehicle: {
@@ -156,9 +239,20 @@ const searchTrips = async (req, res) => {
 
         date: trip.date,
 
-        departureTime: trip.departureTime,
+        // IMPORTANT:
+        // These are now based on
+        // customer's selected stops.
+        departureTime: customerDepartureTime,
 
-        arrivalTime: trip.arrivalTime,
+        arrivalTime: customerArrivalTime,
+
+        // Overall trip times are also
+        // returned for reference.
+        tripDepartureTime: trip.departureTime,
+
+        tripArrivalTime: trip.arrivalTime,
+
+        stopSchedule: buildStopSchedule(trip),
 
         fare: fare.amount,
 
@@ -166,7 +260,7 @@ const searchTrips = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: results.length,
       trips: results,
@@ -174,16 +268,16 @@ const searchTrips = async (req, res) => {
   } catch (error) {
     console.error("Search trips error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
 
-// =========================
-// GET TRIP DETAILS
-// =========================
+// ======================================
+// GET CUSTOMER TRIP DETAILS
+// ======================================
 
 const getCustomerTripDetails = async (req, res) => {
   try {
@@ -218,11 +312,11 @@ const getCustomerTripDetails = async (req, res) => {
     }
 
     const boardingStop = trip.route.stops.find(
-      (stop) => stop._id.toString() === fromStop,
+      (stop) => stop._id.toString() === fromStop.toString(),
     );
 
     const droppingStop = trip.route.stops.find(
-      (stop) => stop._id.toString() === toStop,
+      (stop) => stop._id.toString() === toStop.toString(),
     );
 
     if (!boardingStop || !droppingStop) {
@@ -252,7 +346,11 @@ const getCustomerTripDetails = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    const boardingTiming = findStopTiming(trip, boardingStop._id);
+
+    const droppingTiming = findStopTiming(trip, droppingStop._id);
+
+    return res.status(200).json({
       success: true,
 
       trip: {
@@ -267,19 +365,33 @@ const getCustomerTripDetails = async (req, res) => {
           id: boardingStop._id,
           name: boardingStop.name,
           sequence: boardingStop.sequence,
+
+          arrivalTime: boardingTiming?.arrivalTime || null,
+
+          departureTime: getStopDepartureTime(trip, boardingStop),
         },
 
         droppingStop: {
           id: droppingStop._id,
           name: droppingStop.name,
           sequence: droppingStop.sequence,
+
+          arrivalTime: getStopArrivalTime(trip, droppingStop),
+
+          departureTime: droppingTiming?.departureTime || null,
         },
 
         date: trip.date,
 
-        departureTime: trip.departureTime,
+        departureTime: getStopDepartureTime(trip, boardingStop),
 
-        arrivalTime: trip.arrivalTime,
+        arrivalTime: getStopArrivalTime(trip, droppingStop),
+
+        tripDepartureTime: trip.departureTime,
+
+        tripArrivalTime: trip.arrivalTime,
+
+        stopSchedule: buildStopSchedule(trip),
 
         vehicle: {
           id: trip.vehicle._id,
@@ -301,7 +413,7 @@ const getCustomerTripDetails = async (req, res) => {
   } catch (error) {
     console.error("Get customer trip details error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+
 import {
   useLocation,
   useNavigate,
@@ -7,6 +8,7 @@ import {
 } from "react-router-dom";
 
 import SeatMap from "../../components/SeatMap";
+
 import socket from "../../socket";
 
 import api from "../../api/axios";
@@ -21,7 +23,7 @@ const TripDetails = () => {
   const [searchParams] = useSearchParams();
 
   // ======================================
-  // JOURNEY INFORMATION
+  // JOURNEY
   // ======================================
 
   const fromStop = location.state?.fromStop || searchParams.get("from");
@@ -38,7 +40,6 @@ const TripDetails = () => {
 
   const [seats, setSeats] = useState([]);
 
-  // MULTIPLE SEATS
   const [selectedSeats, setSelectedSeats] = useState([]);
 
   const [loading, setLoading] = useState(true);
@@ -73,21 +74,15 @@ const TripDetails = () => {
 
         setSeats(availableSeats);
 
-        // ==================================
-        // REMOVE SEATS THAT BECAME UNAVAILABLE
-        // ==================================
-
-        setSelectedSeats((currentSeats) => {
-          const stillAvailable = currentSeats.filter((selectedSeat) => {
+        setSelectedSeats((currentSeats) =>
+          currentSeats.filter((selectedSeat) => {
             const seat = availableSeats.find(
               (item) => item.seatNumber === selectedSeat,
             );
 
             return seat && seat.status === "AVAILABLE";
-          });
-
-          return stillAvailable;
-        });
+          }),
+        );
       } catch (error) {
         console.error("Seat refresh error:", error);
 
@@ -113,7 +108,6 @@ const TripDetails = () => {
     const loadTripDetails = async () => {
       try {
         setLoading(true);
-
         setError("");
 
         if (!fromStop || !toStop) {
@@ -147,7 +141,7 @@ const TripDetails = () => {
   }, [tripId, fromStop, toStop, loadSeats]);
 
   // ======================================
-  // REAL-TIME SEAT UPDATES
+  // SOCKET
   // ======================================
 
   useEffect(() => {
@@ -160,8 +154,6 @@ const TripDetails = () => {
     socket.emit("joinTrip", tripId);
 
     const handleSeatUpdate = (data) => {
-      console.log("Real-time seat update:", data);
-
       if (String(data.tripId) !== String(tripId)) {
         return;
       }
@@ -181,15 +173,11 @@ const TripDetails = () => {
   }, [tripId, loadSeats]);
 
   // ======================================
-  // SELECT / DESELECT SEAT
+  // SELECT / DESELECT
   // ======================================
 
   const handleSeatSelect = (seat) => {
-    if (!seat) {
-      return;
-    }
-
-    if (seat.status !== "AVAILABLE") {
+    if (!seat || seat.status !== "AVAILABLE") {
       return;
     }
 
@@ -198,20 +186,18 @@ const TripDetails = () => {
     setSelectedSeats((currentSeats) => {
       const alreadySelected = currentSeats.includes(seat.seatNumber);
 
-      // Remove seat
       if (alreadySelected) {
         return currentSeats.filter(
           (seatNumber) => seatNumber !== seat.seatNumber,
         );
       }
 
-      // Add seat
       return [...currentSeats, seat.seatNumber];
     });
   };
 
   // ======================================
-  // TOTAL FARE
+  // FARE
   // ======================================
 
   const farePerSeat = Number(trip?.fare) || 0;
@@ -230,10 +216,6 @@ const TripDetails = () => {
 
       return;
     }
-
-    // ==================================
-    // VERIFY ALL SELECTED SEATS
-    // ==================================
 
     const unavailableSeat = selectedSeats.find((selectedSeat) => {
       const seat = seats.find((item) => item.seatNumber === selectedSeat);
@@ -257,16 +239,11 @@ const TripDetails = () => {
       return;
     }
 
-    // ==================================
-    // GO TO SEAT LOCK
-    // ==================================
-
     navigate(`/customer/trips/${tripId}/lock`, {
       state: {
         fromStop,
         toStop,
 
-        // New multiple-seat field
         selectedSeats,
 
         // Backward compatibility
@@ -282,7 +259,7 @@ const TripDetails = () => {
   };
 
   // ======================================
-  // BACK TO SEARCH
+  // BACK
   // ======================================
 
   const handleBackToSearch = () => {
@@ -328,10 +305,6 @@ const TripDetails = () => {
     );
   }
 
-  // ======================================
-  // TRIP NOT FOUND
-  // ======================================
-
   if (!trip) {
     return (
       <main className="page-container">
@@ -347,18 +320,24 @@ const TripDetails = () => {
             className="primary-button"
             onClick={handleBackToSearch}
           >
-            Back to Search
+            ← Back to Search
           </button>
         </div>
       </main>
     );
   }
 
+  // ======================================
+  // STOP SCHEDULE
+  // ======================================
+
+  const stopSchedule = Array.isArray(trip.stopSchedule)
+    ? trip.stopSchedule
+    : [];
+
   return (
     <main className="page-container trip-details-page">
-      {/* ======================================
-          BACK
-          ====================================== */}
+      {/* BACK */}
 
       <button
         type="button"
@@ -368,140 +347,184 @@ const TripDetails = () => {
         ← Back to search
       </button>
 
-      {/* ======================================
-          TRIP HEADER
-          ====================================== */}
+      {/* TRIP HEADER */}
 
       <section className="trip-header card">
         <div>
           <span className="trip-label">YOUR JOURNEY</span>
 
-          <h1>{trip.route?.name || "Bus Trip"}</h1>
+          <h1>{trip.route?.name}</h1>
 
           <div className="journey-route">
-            <strong>{trip.boardingStop?.name || fromStop || "-"}</strong>
+            <strong>{trip.boardingStop?.name}</strong>
 
             <span>→</span>
 
-            <strong>{trip.droppingStop?.name || toStop || "-"}</strong>
+            <strong>{trip.droppingStop?.name}</strong>
+          </div>
+
+          {/* CUSTOMER JOURNEY TIME */}
+
+          <div className="journey-time-display">
+            <span>YOUR JOURNEY TIME</span>
+
+            <strong>
+              {trip.departureTime}
+              {" → "}
+              {trip.arrivalTime}
+            </strong>
           </div>
         </div>
 
         <div className="trip-price">
           <span>Fare / Seat</span>
 
-          <strong>₹{farePerSeat}</strong>
+          <strong>₹{trip.fare}</strong>
         </div>
       </section>
 
-      {/* ======================================
-          TRIP INFORMATION
-          ====================================== */}
+      {/* ================================= */}
+      {/* COMPLETE STOP SCHEDULE */}
+      {/* ================================= */}
+
+      {stopSchedule.length > 0 && (
+        <section className="trip-schedule-section card">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">ROUTE SCHEDULE</p>
+
+              <h2>Stop timings</h2>
+            </div>
+          </div>
+
+          <div className="trip-stop-timeline">
+            {stopSchedule.map((stop, index) => {
+              const isBoarding =
+                String(stop.stopId) === String(trip.boardingStop?.id);
+
+              const isDropping =
+                String(stop.stopId) === String(trip.droppingStop?.id);
+
+              return (
+                <div
+                  className={`trip-stop-item ${
+                    isBoarding || isDropping ? "selected-journey-stop" : ""
+                  }`}
+                  key={stop.stopId || index}
+                >
+                  <div className="trip-stop-marker">
+                    <span>{index + 1}</span>
+                  </div>
+
+                  <div className="trip-stop-content">
+                    <div>
+                      <strong>{stop.name}</strong>
+
+                      {(isBoarding || isDropping) && (
+                        <span className="trip-stop-badge">
+                          {isBoarding ? "BOARDING" : "DROPPING"}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="trip-stop-times">
+                      <span>
+                        <small>ARRIVAL</small>
+
+                        <strong>{stop.arrivalTime || "--"}</strong>
+                      </span>
+
+                      <span>
+                        <small>DEPARTURE</small>
+
+                        <strong>{stop.departureTime || "--"}</strong>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* TRIP INFO */}
 
       <section className="trip-info-card card">
         <div>
           <span>Date</span>
 
-          <strong>
-            {trip.date
-              ? new Date(trip.date).toLocaleDateString()
-              : searchedDate
-                ? new Date(searchedDate).toLocaleDateString()
-                : "-"}
-          </strong>
+          <strong>{new Date(trip.date).toLocaleDateString()}</strong>
         </div>
 
         <div>
           <span>Departure</span>
 
-          <strong>{trip.departureTime || "-"}</strong>
+          <strong>{trip.departureTime}</strong>
         </div>
 
         <div>
           <span>Arrival</span>
 
-          <strong>{trip.arrivalTime || "-"}</strong>
+          <strong>{trip.arrivalTime}</strong>
         </div>
 
         <div>
           <span>Vehicle</span>
 
-          <strong>{trip.vehicle?.type || "-"}</strong>
+          <strong>{trip.vehicle?.type}</strong>
         </div>
 
         <div>
           <span>Vehicle Number</span>
 
-          <strong>{trip.vehicle?.vehicleNumber || "-"}</strong>
+          <strong>{trip.vehicle?.vehicleNumber}</strong>
         </div>
       </section>
 
-      {/* ======================================
-          ERROR
-          ====================================== */}
+      {/* ERROR */}
 
       {error && <div className="error-message">{error}</div>}
 
-      {/* ======================================
-          SEAT SECTION
-          ====================================== */}
+      {/* SEATS */}
 
       <section className="seat-section">
         <div className="section-heading">
           <div>
             <p className="eyebrow">CHOOSE YOUR SEAT</p>
 
-            <h2>Select your seats</h2>
+            <h2>Select comfortable seats</h2>
 
-            <p className="seat-selection-help">
-              You can select multiple seats for this journey.
-            </p>
+            <p>You can select multiple seats.</p>
           </div>
 
           {selectedSeats.length > 0 && (
             <div className="selected-seat-info">
-              <span>
-                {selectedSeats.length === 1
-                  ? "Selected seat"
-                  : "Selected seats"}
-              </span>
+              <span>Selected seats</span>
 
               <strong>{selectedSeats.join(", ")}</strong>
             </div>
           )}
         </div>
 
-        {/* ==================================
-            SEAT REFRESH
-            ================================== */}
-
-        {refreshingSeats && (
-          <div className="seat-refresh-message">
-            Updating seat availability...
-          </div>
-        )}
-
-        {/* ==================================
-            SEAT MAP
-            ================================== */}
-
         <SeatMap
           seats={seats}
           selectedSeats={selectedSeats}
-          selectedSeat={selectedSeats[0] || ""}
           onSeatSelect={handleSeatSelect}
         />
+
+        {refreshingSeats && (
+          <p className="loading-state">Updating seat availability...</p>
+        )}
       </section>
 
-      {/* ======================================
-          DESKTOP / MOBILE BOOKING BAR
-          ====================================== */}
+      {/* BOTTOM ACTION */}
 
       <div className="booking-action-bar">
-        <div className="booking-summary">
+        <div>
           <span>
             {selectedSeats.length}{" "}
-            {selectedSeats.length === 1 ? "seat" : "seats"} selected
+            {selectedSeats.length === 1 ? "Seat" : "Seats"}
           </span>
 
           <strong>₹{totalFare}</strong>
@@ -509,15 +532,15 @@ const TripDetails = () => {
 
         <button
           type="button"
-          className="primary-button booking-proceed-button"
-          disabled={selectedSeats.length === 0 || refreshingSeats}
+          className="primary-button"
+          disabled={selectedSeats.length === 0}
           onClick={handleContinue}
         >
-          {selectedSeats.length === 0
-            ? "Select a Seat"
-            : `Proceed with ${selectedSeats.length} ${
+          {selectedSeats.length > 0
+            ? `Continue with ${selectedSeats.length} ${
                 selectedSeats.length === 1 ? "Seat" : "Seats"
-              } →`}
+              }`
+            : "Select a Seat"}
         </button>
       </div>
     </main>

@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
+
 import { useLocation, useNavigate } from "react-router-dom";
 
 import api from "../../api/axios";
 
 const SearchTrips = () => {
   const navigate = useNavigate();
-  const location = useLocation();
 
-  // ======================================
-  // DASHBOARD SEARCH STATE
-  // ======================================
+  const location = useLocation();
 
   const dashboardSearch = location.state || {};
 
@@ -32,13 +30,14 @@ const SearchTrips = () => {
   const [error, setError] = useState("");
 
   // ======================================
-  // LOAD AVAILABLE STOPS
+  // LOAD STOPS
   // ======================================
 
   useEffect(() => {
     const loadStops = async () => {
       try {
         setLoadingStops(true);
+
         setError("");
 
         const response = await api.get("/routes/stops");
@@ -57,7 +56,7 @@ const SearchTrips = () => {
   }, []);
 
   // ======================================
-  // SEARCH TRIPS
+  // SEARCH
   // ======================================
 
   const handleSearch = async (event) => {
@@ -89,14 +88,9 @@ const SearchTrips = () => {
         },
       });
 
-      setTrips(response.data.trips || []);
+      const results = response.data.trips || [];
 
-      /*
-       * Keep the URL state synchronized.
-       *
-       * This allows the page to remain consistent
-       * when navigating through the search flow.
-       */
+      setTrips(results);
 
       navigate("/customer/search", {
         replace: true,
@@ -104,7 +98,7 @@ const SearchTrips = () => {
           fromStop,
           toStop,
           date,
-          trips: response.data.trips || [],
+          trips: results,
           searched: true,
         },
       });
@@ -118,7 +112,7 @@ const SearchTrips = () => {
   };
 
   // ======================================
-  // SWAP STOPS
+  // SWAP
   // ======================================
 
   const handleSwapStops = () => {
@@ -159,9 +153,7 @@ const SearchTrips = () => {
 
   return (
     <main className="page-container search-page">
-      {/* ======================================
-          PAGE HEADER
-          ====================================== */}
+      {/* HEADER */}
 
       <div className="page-heading search-page-heading">
         <p className="eyebrow">PLAN YOUR JOURNEY</p>
@@ -171,14 +163,10 @@ const SearchTrips = () => {
         <p>Choose your route and travel date to see available buses.</p>
       </div>
 
-      {/* ======================================
-          SEARCH CARD
-          ====================================== */}
+      {/* SEARCH */}
 
       <section className="search-card card">
         <form onSubmit={handleSearch} className="search-form">
-          {/* FROM */}
-
           <div className="input-group">
             <label htmlFor="from-stop">From</label>
 
@@ -200,19 +188,14 @@ const SearchTrips = () => {
             </select>
           </div>
 
-          {/* SWAP */}
-
           <button
             type="button"
             className="route-arrow-button"
             onClick={handleSwapStops}
             disabled={!fromStop && !toStop}
-            aria-label="Swap stops"
           >
             ⇄
           </button>
-
-          {/* TO */}
 
           <div className="input-group">
             <label htmlFor="to-stop">To</label>
@@ -235,8 +218,6 @@ const SearchTrips = () => {
             </select>
           </div>
 
-          {/* DATE */}
-
           <div className="input-group">
             <label htmlFor="travel-date">Travel Date</label>
 
@@ -249,8 +230,6 @@ const SearchTrips = () => {
             />
           </div>
 
-          {/* SEARCH */}
-
           <button
             type="submit"
             className="primary-button search-button"
@@ -261,23 +240,17 @@ const SearchTrips = () => {
         </form>
       </section>
 
-      {/* ======================================
-          ERROR
-          ====================================== */}
+      {/* ERROR */}
 
       {error && <div className="error-message search-message">{error}</div>}
 
-      {/* ======================================
-          LOADING
-          ====================================== */}
+      {/* LOADING */}
 
       {loadingTrips && (
         <div className="loading-state">Searching available trips...</div>
       )}
 
-      {/* ======================================
-          NO RESULTS
-          ====================================== */}
+      {/* EMPTY */}
 
       {!loadingTrips &&
         trips.length === 0 &&
@@ -292,9 +265,7 @@ const SearchTrips = () => {
           </div>
         )}
 
-      {/* ======================================
-          RESULTS
-          ====================================== */}
+      {/* RESULTS */}
 
       {!loadingTrips && trips.length > 0 && (
         <section className="trip-results">
@@ -306,47 +277,49 @@ const SearchTrips = () => {
                 {trips.length} {trips.length === 1 ? "trip" : "trips"} found
               </h2>
             </div>
-
-            <span className="results-route">
-              {fromStop} → {toStop}
-            </span>
           </div>
 
           {trips.map((trip) => (
             <article className="trip-card" key={trip.tripId}>
-              {/* ROUTE + TIME */}
-
               <div className="trip-main">
                 <div>
                   <span className="trip-label">ROUTE</span>
 
-                  <h2>{trip.route?.name || "Bus Trip"}</h2>
+                  <h2>{trip.route?.name}</h2>
                 </div>
 
                 <div className="trip-time">
-                  <strong>{trip.departureTime || "-"}</strong>
+                  <strong>{trip.departureTime}</strong>
 
                   <span>→</span>
 
-                  <strong>{trip.arrivalTime || "-"}</strong>
+                  <strong>{trip.arrivalTime}</strong>
                 </div>
               </div>
 
-              {/* INFORMATION */}
-
               <div className="trip-info">
                 <span>
-                  📍 {trip.boardingStop?.name || fromStop}
+                  📍 {trip.boardingStop?.name}
                   {" → "}
-                  {trip.droppingStop?.name || toStop}
+                  {trip.droppingStop?.name}
                 </span>
 
-                <span>🚌 {trip.vehicle?.type || "-"}</span>
+                <span>🚌 {trip.vehicle?.type}</span>
 
-                <span>🚍 {trip.vehicle?.vehicleNumber || "-"}</span>
+                <span>🚍 {trip.vehicle?.vehicleNumber}</span>
               </div>
 
-              {/* BOTTOM */}
+              {/* STOP-SPECIFIC TIME */}
+
+              <div className="trip-segment-time">
+                <span>YOUR JOURNEY</span>
+
+                <strong>
+                  {trip.boardingStop?.name} {trip.departureTime}
+                  {" → "}
+                  {trip.droppingStop?.name} {trip.arrivalTime}
+                </strong>
+              </div>
 
               <div className="trip-bottom">
                 <div>
@@ -361,7 +334,6 @@ const SearchTrips = () => {
                   onClick={() => handleViewTrip(trip)}
                 >
                   View Seats
-                  <span> →</span>
                 </button>
               </div>
             </article>

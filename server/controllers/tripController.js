@@ -8,18 +8,268 @@ const SeatLock = require("../models/SeatLock");
 const { generateSeatNumbers } = require("../services/vehicleSeatService");
 
 const { segmentsOverlap } = require("../services/seatLockService");
+
 const { timeToMinutes, timesOverlap } = require("../utils/timeUtils");
-// =========================
+
+// ======================================
+// TIME HELPERS
+// ======================================
+
+const normalizeTime = (value) => {
+  if (!value) {
+    return null;
+  }
+
+  const valueString = String(value).trim();
+
+  if (/^\d{2}:\d{2}$/.test(valueString)) {
+    return valueString;
+  }
+
+  const match = valueString.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+
+  if (!match) {
+    return null;
+  }
+
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const period = match[3].toUpperCase();
+
+  if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+
+  if (period === "AM") {
+    if (hours === 12) {
+      hours = 0;
+    }
+  } else if (hours !== 12) {
+    hours += 12;
+  }
+
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(
+    2,
+    "0",
+  )}`;
+};
+
+// ======================================
+// BUILD STOP TIMINGS
+// ======================================
+
+const buildStopTimings = ({
+  routeData,
+  stopTimings,
+  departureTime,
+  arrivalTime,
+}) => {
+  if (!routeData?.stops?.length) {
+    return {
+      error: "Route has no stops",
+    };
+  }
+
+  if (!Array.isArray(stopTimings)) {
+    return {
+      error: "stopTimings must be an array",
+    };
+  }
+
+  if (stopTimings.length !== routeData.stops.length) {
+    return {
+      error: "A timing must be provided for every stop in the route",
+    };
+  }
+
+  const timingMap = new Map();
+
+  for (const item of stopTimings) {
+    if (!item?.stop) {
+      return {
+        error: "Every stop timing must contain a stop",
+      };
+    }
+
+    const stopId = String(item.stop);
+
+    if (timingMap.has(stopId)) {
+      return {
+        error: "Duplicate stop timing found",
+      };
+    }
+
+    timingMap.set(stopId, item);
+  }
+
+  const formatted = [];
+
+  let previousDepartureMinutes = null;
+
+  for (let index = 0; index < routeData.stops.length; index += 1) {
+    const routeStop = routeData.stops[index];
+
+    const item = timingMap.get(routeStop._id.toString());
+
+    if (!item) {
+      return {
+        error: `Timing missing for stop: ${routeStop.name}`,
+      };
+    }
+
+    let arrival = normalizeTime(item.arrivalTime);
+    let departure = normalizeTime(item.departureTime);
+
+    // First stop
+    if (index === 0) {
+      if (!departure) {
+        return {
+          error: `Departure time is required for first stop: ${routeStop.name}`,
+        };
+      }
+
+      arrival = null;
+    }
+
+    // Last stop
+    if (index === routeData.stops.length - 1) {
+      if (!arrival) {
+        return {
+          error: `Arrival time is required for last stop: ${routeStop.name}`,
+        };
+      }
+
+      departure = null;
+    }
+
+    // Middle stops
+    if (index > 0 && index < routeData.stops.length - 1) {
+      if (!arrival || !departure) {
+        return {
+          error: `Arrival and departure time are required for stop: ${routeStop.name}`,
+        };
+      }
+    }
+
+    if (arrival && departure) {
+      const arrivalMinutes = timeToMinutes(arrival);
+      const departureMinutes = timeToMinutes(departure);
+
+      if (arrivalMinutes === null || departureMinutes === null) {
+        return {
+          error: `Invalid time for stop: ${routeStop.name}`,
+        };
+      }
+
+      if (arrivalMinutes > departureMinutes) {
+        return {
+          error: `Departure time cannot be before arrival time at ${routeStop.name}`,
+        };
+      }
+    }
+
+    const effectiveArrival = arrival || departure;
+
+    const effectiveDeparture = departure || arrival;
+
+    const effectiveMinutes = timeToMinutes(effectiveDeparture);
+
+    if (effectiveMinutes === null) {
+      return {
+        error: `Invalid timing for stop: ${routeStop.name}`,
+      };
+    }
+
+    if (
+      previousDepartureMinutes !== null &&
+      effectiveMinutes < previousDepartureMinutes
+    ) {
+      return {
+        error: `Stop times must be in chronological order. Check ${routeStop.name}`,
+      };
+    }
+
+    previousDepartureMinutes = effectiveMinutes;
+
+    formatted.push({
+      stop: routeStop._id,
+      arrivalTime: arrival,
+      departureTime: departure,
+    });
+  }
+
+  // ======================================
+  // FIRST STOP MUST MATCH TRIP DEPARTURE
+  // ======================================
+
+  const firstTiming = formatted[0];
+
+  const lastTiming = formatted[formatted.length - 1];
+
+  const normalizedTripDeparture = normalizeTime(departureTime);
+
+  const normalizedTripArrival = normalizeTime(arrivalTime);
+
+  if (
+    normalizedTripDeparture &&
+    firstTiming.departureTime !== normalizedTripDeparture
+  ) {
+    return {
+      error: "First stop departure time must match trip departure time",
+    };
+  }
+
+  if (
+    normalizedTripArrival &&
+    lastTiming.arrivalTime !== normalizedTripArrival
+  ) {
+    return {
+      error: "Last stop arrival time must match trip arrival time",
+    };
+  }
+
+  return {
+    stopTimings: formatted,
+  };
+};
+
+// ======================================
 // CREATE TRIP
-// =========================
+// ======================================
 
 const createTrip = async (req, res) => {
   try {
-    const { route, vehicle, driver, date, departureTime, arrivalTime } =
-      req.body;
+    const {
+      route,
+      vehicle,
+      driver,
+      date,
+      departureTime,
+      arrivalTime,
+      stopTimings,
+    } = req.body;
 
+    // ----------------------------------
     // Basic validation
+    // ----------------------------------
+
+    if (
+      !route ||
+      !vehicle ||
+      !driver ||
+      !date ||
+      !departureTime ||
+      !arrivalTime
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Route, vehicle, driver, date, departure time and arrival time are required",
+      });
+    }
+
     const departureMinutes = timeToMinutes(departureTime);
+
     const arrivalMinutes = timeToMinutes(arrivalTime);
 
     if (departureMinutes === null || arrivalMinutes === null) {
@@ -36,22 +286,11 @@ const createTrip = async (req, res) => {
         message: "Arrival time must be after departure time",
       });
     }
-    if (
-      !route ||
-      !vehicle ||
-      !driver ||
-      !date ||
-      !departureTime ||
-      !arrivalTime
-    ) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Route, vehicle, driver, date, departure time and arrival time are required",
-      });
-    }
 
+    // ----------------------------------
     // Check route
+    // ----------------------------------
+
     const routeData = await Route.findById(route);
 
     if (!routeData) {
@@ -68,7 +307,28 @@ const createTrip = async (req, res) => {
       });
     }
 
+    // ----------------------------------
+    // Validate stop timings
+    // ----------------------------------
+
+    const timingResult = buildStopTimings({
+      routeData,
+      stopTimings,
+      departureTime,
+      arrivalTime,
+    });
+
+    if (timingResult.error) {
+      return res.status(400).json({
+        success: false,
+        message: timingResult.error,
+      });
+    }
+
+    // ----------------------------------
     // Check vehicle
+    // ----------------------------------
+
     const vehicleData = await Vehicle.findById(vehicle);
 
     if (!vehicleData) {
@@ -85,7 +345,10 @@ const createTrip = async (req, res) => {
       });
     }
 
+    // ----------------------------------
     // Check driver
+    // ----------------------------------
+
     const driverData = await User.findOne({
       _id: driver,
       role: "AGENT",
@@ -105,14 +368,22 @@ const createTrip = async (req, res) => {
       });
     }
 
-    //
-    // ======================================
-    // CHECK VEHICLE / DRIVER TIME CONFLICT
-    // ======================================
+    // ----------------------------------
+    // Vehicle / driver conflict
+    // ----------------------------------
 
     const existingTrips = await Trip.find({
       date: new Date(date),
-      $or: [{ vehicle }, { driver }],
+
+      $or: [
+        {
+          vehicle,
+        },
+        {
+          driver,
+        },
+      ],
+
       status: {
         $nin: ["CANCELLED"],
       },
@@ -147,7 +418,11 @@ const createTrip = async (req, res) => {
         });
       }
     }
+
+    // ----------------------------------
     // Create trip
+    // ----------------------------------
+
     const trip = await Trip.create({
       route,
       vehicle,
@@ -155,6 +430,7 @@ const createTrip = async (req, res) => {
       date,
       departureTime,
       arrivalTime,
+      stopTimings: timingResult.stopTimings,
       status: "FARE_PENDING",
     });
 
@@ -163,7 +439,7 @@ const createTrip = async (req, res) => {
       .populate("vehicle")
       .populate("driver", "name email phone role status");
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Trip created successfully",
       trip: populatedTrip,
@@ -171,23 +447,21 @@ const createTrip = async (req, res) => {
   } catch (error) {
     console.error("Create trip error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
 
-// =========================
+// ======================================
 // GET ALL TRIPS
-// =========================
+// ======================================
 
 const getTrips = async (req, res) => {
   try {
     let filter = {};
 
-    // Owner can only see trips
-    // involving their vehicles
     if (req.user.role === "OWNER") {
       const ownerVehicles = await Vehicle.find({
         owner: req.user.id,
@@ -200,8 +474,6 @@ const getTrips = async (req, res) => {
       };
     }
 
-    // Agent can only see trips
-    // assigned to that driver
     if (req.user.role === "AGENT") {
       filter.driver = req.user.id;
     }
@@ -214,7 +486,7 @@ const getTrips = async (req, res) => {
         date: 1,
       });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: trips.length,
       trips,
@@ -222,15 +494,16 @@ const getTrips = async (req, res) => {
   } catch (error) {
     console.error("Get trips error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
-// =========================
+
+// ======================================
 // GET SINGLE TRIP
-// =========================
+// ======================================
 
 const getTrip = async (req, res) => {
   try {
@@ -246,28 +519,35 @@ const getTrip = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       trip,
     });
   } catch (error) {
     console.error("Get trip error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
 
-// =========================
+// ======================================
 // UPDATE TRIP
-// =========================
+// ======================================
 
 const updateTrip = async (req, res) => {
   try {
-    const { route, vehicle, driver, date, departureTime, arrivalTime } =
-      req.body;
+    const {
+      route,
+      vehicle,
+      driver,
+      date,
+      departureTime,
+      arrivalTime,
+      stopTimings,
+    } = req.body;
 
     const trip = await Trip.findById(req.params.id);
 
@@ -278,7 +558,6 @@ const updateTrip = async (req, res) => {
       });
     }
 
-    // Don't modify completed trips
     if (trip.status === "COMPLETED") {
       return res.status(400).json({
         success: false,
@@ -286,59 +565,129 @@ const updateTrip = async (req, res) => {
       });
     }
 
-    if (route) {
-      const routeData = await Route.findById(route);
+    const finalRoute = route || trip.route;
 
-      if (!routeData || routeData.status !== "ACTIVE") {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid or inactive route",
-        });
-      }
+    const finalVehicle = vehicle || trip.vehicle;
 
-      trip.route = route;
+    const finalDriver = driver || trip.driver;
+
+    const finalDeparture = departureTime || trip.departureTime;
+
+    const finalArrival = arrivalTime || trip.arrivalTime;
+
+    // ----------------------------------
+    // Route
+    // ----------------------------------
+
+    const routeData = await Route.findById(finalRoute);
+
+    if (!routeData || routeData.status !== "ACTIVE") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or inactive route",
+      });
     }
 
-    if (vehicle) {
-      const vehicleData = await Vehicle.findById(vehicle);
+    // ----------------------------------
+    // Vehicle
+    // ----------------------------------
 
-      if (!vehicleData || vehicleData.status !== "ACTIVE") {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid or inactive vehicle",
-        });
-      }
+    const vehicleData = await Vehicle.findById(finalVehicle);
 
-      trip.vehicle = vehicle;
+    if (!vehicleData || vehicleData.status !== "ACTIVE") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or inactive vehicle",
+      });
     }
 
-    if (driver) {
-      const driverData = await User.findOne({
-        _id: driver,
-        role: "AGENT",
-        status: "ACTIVE",
+    // ----------------------------------
+    // Driver
+    // ----------------------------------
+
+    const driverData = await User.findOne({
+      _id: finalDriver,
+      role: "AGENT",
+      status: "ACTIVE",
+    });
+
+    if (!driverData) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or inactive driver",
+      });
+    }
+
+    // ----------------------------------
+    // Validate overall times
+    // ----------------------------------
+
+    const finalDepartureMinutes = timeToMinutes(finalDeparture);
+
+    const finalArrivalMinutes = timeToMinutes(finalArrival);
+
+    if (finalDepartureMinutes === null || finalArrivalMinutes === null) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid trip times",
+      });
+    }
+
+    if (finalDepartureMinutes >= finalArrivalMinutes) {
+      return res.status(400).json({
+        success: false,
+        message: "Arrival time must be after departure time",
+      });
+    }
+
+    // ----------------------------------
+    // Stop timings
+    // ----------------------------------
+
+    let finalStopTimings = stopTimings;
+
+    // If route/timing is being changed, validate
+    // the submitted schedule.
+    //
+    // For old trips that have no stopTimings and
+    // the user is only editing another field,
+    // preserve the old state.
+    if (Array.isArray(stopTimings)) {
+      const timingResult = buildStopTimings({
+        routeData,
+        stopTimings,
+        departureTime: finalDeparture,
+        arrivalTime: finalArrival,
       });
 
-      if (!driverData) {
+      if (timingResult.error) {
         return res.status(400).json({
           success: false,
-          message: "Invalid or inactive driver",
+          message: timingResult.error,
         });
       }
 
-      trip.driver = driver;
+      finalStopTimings = timingResult.stopTimings;
+    } else if (route && String(route) !== String(trip.route)) {
+      return res.status(400).json({
+        success: false,
+        message: "Stop timings are required when changing the route",
+      });
     }
+
+    trip.route = finalRoute;
+    trip.vehicle = finalVehicle;
+    trip.driver = finalDriver;
 
     if (date) {
       trip.date = date;
     }
 
-    if (departureTime) {
-      trip.departureTime = departureTime;
-    }
+    trip.departureTime = finalDeparture;
+    trip.arrivalTime = finalArrival;
 
-    if (arrivalTime) {
-      trip.arrivalTime = arrivalTime;
+    if (Array.isArray(finalStopTimings)) {
+      trip.stopTimings = finalStopTimings;
     }
 
     await trip.save();
@@ -348,7 +697,7 @@ const updateTrip = async (req, res) => {
       .populate("vehicle")
       .populate("driver", "name email phone role status");
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Trip updated successfully",
       trip: updatedTrip,
@@ -356,16 +705,16 @@ const updateTrip = async (req, res) => {
   } catch (error) {
     console.error("Update trip error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
 
-// =========================
+// ======================================
 // CHANGE TRIP STATUS
-// =========================
+// ======================================
 
 const updateTripStatus = async (req, res) => {
   try {
@@ -400,7 +749,7 @@ const updateTripStatus = async (req, res) => {
 
     await trip.save();
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: `Trip status changed to ${status}`,
       trip,
@@ -408,16 +757,16 @@ const updateTripStatus = async (req, res) => {
   } catch (error) {
     console.error("Update trip status error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
 
-// =========================
+// ======================================
 // GET SEAT AVAILABILITY
-// =========================
+// ======================================
 
 const getSeatAvailability = async (req, res) => {
   try {
@@ -484,10 +833,6 @@ const getSeatAvailability = async (req, res) => {
     const result = seats.map((seatNumber) => {
       let status = "AVAILABLE";
 
-      // -------------------------
-      // Check bookings
-      // -------------------------
-
       for (const booking of bookings) {
         if (booking.seatNumber !== seatNumber) {
           continue;
@@ -505,10 +850,6 @@ const getSeatAvailability = async (req, res) => {
           break;
         }
       }
-
-      // -------------------------
-      // Check locks
-      // -------------------------
 
       if (status === "AVAILABLE") {
         for (const lock of locks) {
@@ -536,7 +877,7 @@ const getSeatAvailability = async (req, res) => {
       };
     });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
 
       tripId,
@@ -560,7 +901,7 @@ const getSeatAvailability = async (req, res) => {
   } catch (error) {
     console.error("Seat availability error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });

@@ -8,13 +8,10 @@ const AdminTrips = () => {
   const [trips, setTrips] = useState([]);
 
   const [routes, setRoutes] = useState([]);
-
   const [vehicles, setVehicles] = useState([]);
-
   const [drivers, setDrivers] = useState([]);
 
   const [loading, setLoading] = useState(true);
-
   const [saving, setSaving] = useState(false);
 
   const [error, setError] = useState("");
@@ -32,6 +29,8 @@ const AdminTrips = () => {
     arrivalTime: "",
   });
 
+  const [stopTimings, setStopTimings] = useState([]);
+
   // ==========================================
   // LOAD DATA
   // ==========================================
@@ -39,17 +38,13 @@ const AdminTrips = () => {
   const loadData = async () => {
     try {
       setLoading(true);
-
       setError("");
 
       const [tripsResponse, routesResponse, vehiclesResponse, driversResponse] =
         await Promise.all([
           api.get("/trips"),
-
           api.get("/routes"),
-
           api.get("/vehicles"),
-
           api.get("/users/drivers"),
         ]);
 
@@ -74,6 +69,65 @@ const AdminTrips = () => {
   }, []);
 
   // ==========================================
+  // SELECTED ROUTE
+  // ==========================================
+
+  const selectedRoute = routes.find(
+    (route) => String(route._id) === String(form.route),
+  );
+
+  // ==========================================
+  // GENERATE STOP TIMINGS
+  // ==========================================
+
+  const createEmptyStopTimings = (route) => {
+    if (!route?.stops) {
+      return [];
+    }
+
+    return route.stops.map((stop, index) => ({
+      stop: stop._id,
+
+      name: stop.name,
+
+      sequence: stop.sequence,
+
+      arrivalTime:
+        index === 0 ? "" : index === route.stops.length - 1 ? "" : "",
+
+      departureTime: index === route.stops.length - 1 ? "" : "",
+    }));
+  };
+
+  // ==========================================
+  // LOAD TIMINGS FROM TRIP
+  // ==========================================
+
+  const createTimingsFromTrip = (trip, route) => {
+    if (!route?.stops || !Array.isArray(trip?.stopTimings)) {
+      return createEmptyStopTimings(route);
+    }
+
+    return route.stops.map((stop) => {
+      const existing = trip.stopTimings.find(
+        (timing) => String(timing.stop) === String(stop._id),
+      );
+
+      return {
+        stop: stop._id,
+
+        name: stop.name,
+
+        sequence: stop.sequence,
+
+        arrivalTime: existing?.arrivalTime || "",
+
+        departureTime: existing?.departureTime || "",
+      };
+    });
+  };
+
+  // ==========================================
   // INPUT CHANGE
   // ==========================================
 
@@ -84,10 +138,69 @@ const AdminTrips = () => {
       ...current,
       [name]: value,
     }));
+
+    // ----------------------------------------
+    // Route changed
+    // ----------------------------------------
+
+    if (name === "route") {
+      const route = routes.find((item) => String(item._id) === String(value));
+
+      setStopTimings(createEmptyStopTimings(route));
+
+      // Reset overall times because
+      // they are now controlled by
+      // first/last stop timings.
+      setForm((current) => ({
+        ...current,
+        route: value,
+        departureTime: "",
+        arrivalTime: "",
+      }));
+    }
   };
 
   // ==========================================
-  // RESET FORM
+  // STOP TIMING CHANGE
+  // ==========================================
+
+  const handleStopTimingChange = (index, field, value) => {
+    setStopTimings((current) =>
+      current.map((item, itemIndex) =>
+        itemIndex === index
+          ? {
+              ...item,
+              [field]: value,
+            }
+          : item,
+      ),
+    );
+
+    // First stop departure becomes
+    // overall trip departure.
+    if (index === 0 && field === "departureTime") {
+      setForm((current) => ({
+        ...current,
+        departureTime: value,
+      }));
+    }
+
+    // Last stop arrival becomes
+    // overall trip arrival.
+    if (
+      selectedRoute &&
+      index === selectedRoute.stops.length - 1 &&
+      field === "arrivalTime"
+    ) {
+      setForm((current) => ({
+        ...current,
+        arrivalTime: value,
+      }));
+    }
+  };
+
+  // ==========================================
+  // RESET
   // ==========================================
 
   const resetForm = () => {
@@ -99,6 +212,8 @@ const AdminTrips = () => {
       departureTime: "",
       arrivalTime: "",
     });
+
+    setStopTimings([]);
 
     setEditingTrip(null);
 
@@ -112,6 +227,10 @@ const AdminTrips = () => {
   // ==========================================
 
   const handleEdit = (trip) => {
+    const routeId = trip.route?._id || trip.route || "";
+
+    const route = routes.find((item) => String(item._id) === String(routeId));
+
     setEditingTrip(trip);
 
     const tripDate = trip.date
@@ -119,18 +238,15 @@ const AdminTrips = () => {
       : "";
 
     setForm({
-      route: trip.route?._id || trip.route || "",
-
+      route: routeId,
       vehicle: trip.vehicle?._id || trip.vehicle || "",
-
       driver: trip.driver?._id || trip.driver || "",
-
       date: tripDate,
-
       departureTime: trip.departureTime || "",
-
       arrivalTime: trip.arrivalTime || "",
     });
+
+    setStopTimings(createTimingsFromTrip(trip, route));
 
     setShowForm(true);
 
@@ -141,7 +257,47 @@ const AdminTrips = () => {
   };
 
   // ==========================================
-  // CREATE / UPDATE TRIP
+  // VALIDATE TIMINGS
+  // ==========================================
+
+  const validateTimings = () => {
+    if (!selectedRoute || !selectedRoute.stops?.length) {
+      return "Please select a route.";
+    }
+
+    if (stopTimings.length !== selectedRoute.stops.length) {
+      return "Please provide timing for every stop.";
+    }
+
+    for (let index = 0; index < stopTimings.length; index += 1) {
+      const timing = stopTimings[index];
+
+      const isFirst = index === 0;
+
+      const isLast = index === stopTimings.length - 1;
+
+      if (isFirst && !timing.departureTime) {
+        return `Please enter departure time for ${timing.name}.`;
+      }
+
+      if (isLast && !timing.arrivalTime) {
+        return `Please enter arrival time for ${timing.name}.`;
+      }
+
+      if (!isFirst && !timing.arrivalTime) {
+        return `Please enter arrival time for ${timing.name}.`;
+      }
+
+      if (!isLast && !timing.departureTime) {
+        return `Please enter departure time for ${timing.name}.`;
+      }
+    }
+
+    return "";
+  };
+
+  // ==========================================
+  // CREATE / UPDATE
   // ==========================================
 
   const handleSubmit = async (event) => {
@@ -151,33 +307,46 @@ const AdminTrips = () => {
 
     if (!form.route) {
       setError("Please select a route");
-
       return;
     }
 
     if (!form.vehicle) {
       setError("Please select a vehicle");
-
       return;
     }
 
     if (!form.driver) {
       setError("Please select a driver");
-
       return;
     }
 
     if (!form.date) {
       setError("Please select a date");
-
       return;
     }
 
-    if (!form.departureTime) {
-      setError("Please select departure time");
+    const timingError = validateTimings();
 
+    if (timingError) {
+      setError(timingError);
       return;
     }
+
+    // First/last times are taken
+    // directly from stop timings.
+    const firstStop = stopTimings[0];
+
+    const lastStop = stopTimings[stopTimings.length - 1];
+
+    const departureTime = firstStop.departureTime;
+
+    const arrivalTime = lastStop.arrivalTime;
+
+    setForm((current) => ({
+      ...current,
+      departureTime,
+      arrivalTime,
+    }));
 
     try {
       setSaving(true);
@@ -191,9 +360,17 @@ const AdminTrips = () => {
 
         date: form.date,
 
-        departureTime: form.departureTime,
+        departureTime,
 
-        arrivalTime: form.arrivalTime || null,
+        arrivalTime,
+
+        stopTimings: stopTimings.map((timing) => ({
+          stop: timing.stop,
+
+          arrivalTime: timing.arrivalTime || null,
+
+          departureTime: timing.departureTime || null,
+        })),
       };
 
       if (editingTrip) {
@@ -215,7 +392,7 @@ const AdminTrips = () => {
   };
 
   // ==========================================
-  // CHANGE STATUS
+  // STATUS
   // ==========================================
 
   const handleStatusChange = async (trip, status) => {
@@ -246,9 +423,7 @@ const AdminTrips = () => {
 
   return (
     <main className="page-container admin-trips-page">
-      {/* ================================= */}
       {/* HEADER */}
-      {/* ================================= */}
 
       <div className="admin-page-header">
         <div>
@@ -260,10 +435,11 @@ const AdminTrips = () => {
 
           <h1>Trips</h1>
 
-          <p>Schedule routes, vehicles and drivers.</p>
+          <p>Schedule routes, vehicles, drivers and stop timings.</p>
         </div>
 
         <button
+          type="button"
           className="primary-button"
           onClick={() => {
             if (showForm) {
@@ -277,15 +453,11 @@ const AdminTrips = () => {
         </button>
       </div>
 
-      {/* ================================= */}
       {/* ERROR */}
-      {/* ================================= */}
 
       {error && <div className="error-message">{error}</div>}
 
-      {/* ================================= */}
-      {/* CREATE / EDIT FORM */}
-      {/* ================================= */}
+      {/* FORM */}
 
       {showForm && (
         <section className="card trip-form-card">
@@ -373,31 +545,80 @@ const AdminTrips = () => {
               />
             </div>
 
-            {/* DEPARTURE */}
+            {/* ================================= */}
+            {/* STOP SCHEDULE */}
+            {/* ================================= */}
 
-            <div className="input-group">
-              <label>Departure Time</label>
+            {selectedRoute && selectedRoute.stops?.length > 0 && (
+              <section className="trip-stop-schedule">
+                <div className="section-title">
+                  <p className="eyebrow">STOP SCHEDULE</p>
 
-              <input
-                name="departureTime"
-                type="time"
-                value={form.departureTime}
-                onChange={handleChange}
-              />
-            </div>
+                  <h3>Set time for every stop</h3>
 
-            {/* ARRIVAL */}
+                  <p>
+                    The first stop uses departure time and the final stop uses
+                    arrival time.
+                  </p>
+                </div>
 
-            <div className="input-group">
-              <label>Arrival Time</label>
+                <div className="admin-stop-timing-list">
+                  {stopTimings.map((timing, index) => {
+                    const isFirst = index === 0;
 
-              <input
-                name="arrivalTime"
-                type="time"
-                value={form.arrivalTime}
-                onChange={handleChange}
-              />
-            </div>
+                    const isLast = index === stopTimings.length - 1;
+
+                    return (
+                      <div className="admin-stop-timing-row" key={timing.stop}>
+                        <div className="admin-stop-number">
+                          {timing.sequence}
+                        </div>
+
+                        <div className="admin-stop-name">
+                          <strong>{timing.name}</strong>
+
+                          <span>Stop {timing.sequence}</span>
+                        </div>
+
+                        <div className="admin-stop-time-field">
+                          <label>Arrival</label>
+
+                          <input
+                            type="time"
+                            value={timing.arrivalTime}
+                            disabled={isFirst}
+                            onChange={(event) =>
+                              handleStopTimingChange(
+                                index,
+                                "arrivalTime",
+                                event.target.value,
+                              )
+                            }
+                          />
+                        </div>
+
+                        <div className="admin-stop-time-field">
+                          <label>Departure</label>
+
+                          <input
+                            type="time"
+                            value={timing.departureTime}
+                            disabled={isLast}
+                            onChange={(event) =>
+                              handleStopTimingChange(
+                                index,
+                                "departureTime",
+                                event.target.value,
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* ACTIONS */}
 
@@ -426,9 +647,7 @@ const AdminTrips = () => {
         </section>
       )}
 
-      {/* ================================= */}
-      {/* TRIP LIST */}
-      {/* ================================= */}
+      {/* TRIPS */}
 
       <section className="trip-section">
         <div className="section-title">
@@ -449,8 +668,6 @@ const AdminTrips = () => {
           <div className="trip-list">
             {trips.map((trip) => (
               <article className="admin-trip-card" key={trip._id}>
-                {/* HEADER */}
-
                 <div className="admin-trip-header">
                   <div>
                     <span className="trip-label">ROUTE</span>
@@ -464,8 +681,6 @@ const AdminTrips = () => {
                     {trip.status}
                   </span>
                 </div>
-
-                {/* MAIN */}
 
                 <div className="admin-trip-main">
                   <div className="trip-time-block">
@@ -483,7 +698,28 @@ const AdminTrips = () => {
                   </div>
                 </div>
 
-                {/* DETAILS */}
+                {/* STOP SCHEDULE PREVIEW */}
+
+                {Array.isArray(trip.stopTimings) &&
+                  trip.stopTimings.length > 0 && (
+                    <div className="admin-trip-stop-preview">
+                      {trip.stopTimings.map((timing, index) => {
+                        const stop = trip.route?.stops?.[index];
+
+                        return (
+                          <div key={timing.stop || index}>
+                            <span>{stop?.name || `Stop ${index + 1}`}</span>
+
+                            <strong>
+                              {timing.departureTime ||
+                                timing.arrivalTime ||
+                                "--"}
+                            </strong>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                 <div className="admin-trip-details">
                   <div>
@@ -505,10 +741,9 @@ const AdminTrips = () => {
                   </div>
                 </div>
 
-                {/* ACTIONS */}
-
                 <div className="admin-trip-actions">
                   <button
+                    type="button"
                     className="secondary-button"
                     onClick={() => handleEdit(trip)}
                   >
@@ -517,6 +752,7 @@ const AdminTrips = () => {
 
                   {trip.status === "DRAFT" && (
                     <button
+                      type="button"
                       className="primary-button"
                       onClick={() => handleStatusChange(trip, "SCHEDULED")}
                     >
@@ -526,6 +762,7 @@ const AdminTrips = () => {
 
                   {trip.status === "SCHEDULED" && (
                     <button
+                      type="button"
                       className="cancel-booking-button"
                       onClick={() => handleStatusChange(trip, "CANCELLED")}
                     >
