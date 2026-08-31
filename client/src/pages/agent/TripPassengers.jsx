@@ -17,6 +17,7 @@ const TripPassengers = () => {
 
   const [error, setError] = useState("");
 
+  const [cancellingBooking, setCancellingBooking] = useState(null);
   useEffect(() => {
     const loadPassengers = async () => {
       try {
@@ -52,6 +53,37 @@ const TripPassengers = () => {
       </div>
     );
   }
+
+  const handleCancelBooking = async (booking) => {
+    const confirmed = window.confirm(
+      `Cancel booking ${booking.bookingNumber} for seat ${booking.seatNumber}?`,
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    try {
+      setCancellingBooking(booking.bookingNumber);
+
+      setError("");
+
+      await api.delete(`/driver/bookings/${booking.id}`);
+
+      // Remove the cancelled ticket from UI.
+      setPassengers((current) =>
+        current.filter((item) => item.bookingNumber !== booking.bookingNumber),
+      );
+
+      alert(`Booking ${booking.bookingNumber} cancelled successfully.`);
+    } catch (error) {
+      console.error("Cancel booking error:", error);
+
+      setError(error.response?.data?.message || "Unable to cancel booking");
+    } finally {
+      setCancellingBooking(null);
+    }
+  };
 
   return (
     <main className="page-container passengers-page">
@@ -95,11 +127,15 @@ const TripPassengers = () => {
         <section className="passenger-list">
           {passengers.map((booking) => (
             <article className="passenger-card" key={booking.bookingNumber}>
+              {/* SEAT */}
+
               <div className="passenger-seat">
                 <span>SEAT</span>
 
                 <strong>{booking.seatNumber}</strong>
               </div>
+
+              {/* PASSENGER */}
 
               <div className="passenger-main">
                 <h3>{booking.passenger.name}</h3>
@@ -112,6 +148,8 @@ const TripPassengers = () => {
                   {booking.droppingStop}
                 </p>
               </div>
+
+              {/* CONTACT */}
 
               <div className="passenger-contact">
                 <a
@@ -128,6 +166,23 @@ const TripPassengers = () => {
                   {booking.passenger.email}
                 </a>
               </div>
+
+              {/* CANCEL */}
+
+              {booking.bookingType === "OFFLINE" && (
+                <div className="passenger-actions">
+                  <button
+                    type="button"
+                    className="danger-button"
+                    disabled={cancellingBooking === booking.bookingNumber}
+                    onClick={() => handleCancelBooking(booking)}
+                  >
+                    {cancellingBooking === booking.bookingNumber
+                      ? "Cancelling..."
+                      : "Cancel Ticket"}
+                  </button>
+                </div>
+              )}
             </article>
           ))}
         </section>

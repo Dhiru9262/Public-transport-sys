@@ -37,6 +37,8 @@ import NewBooking from "./pages/agent/NewBooking";
 import BookingDetails from "./pages/customer/BookingDetails";
 import OwnerTrips from "./pages/owner/OwnerTrips";
 import OwnerFareManagement from "./pages/owner/OwnerFareManagement";
+import BottomNavigation from "./components/BottomNavigation";
+import Signup from "./pages/auth/Signup";
 
 const App = () => {
   return (
@@ -46,6 +48,7 @@ const App = () => {
         <Routes>
           {/* Public */}
           <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
 
           {/* Authenticated */}
           <Route element={<ProtectedRoute />}>
@@ -109,6 +112,7 @@ const App = () => {
 
           <Route path="*" element={<Login />} />
         </Routes>
+        <BottomNavigation />
       </AuthProvider>
     </BrowserRouter>
   );

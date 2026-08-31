@@ -10,23 +10,37 @@ const { createSeatLock } = require("../services/seatLockService");
 
 const lockSeat = async (req, res) => {
   try {
-    const { tripId, boardingStop, droppingStop, seatNumber } = req.body;
+    const { tripId, boardingStop, droppingStop, seatNumbers } = req.body;
 
-    // ----------------------------------
-    // Validate request
-    // ----------------------------------
+    // ======================================
+    // VALIDATE REQUEST
+    // ======================================
 
-    if (!tripId || !boardingStop || !droppingStop || !seatNumber) {
+    if (
+      !tripId ||
+      !boardingStop ||
+      !droppingStop ||
+      !Array.isArray(seatNumbers) ||
+      seatNumbers.length === 0
+    ) {
       return res.status(400).json({
         success: false,
         message:
-          "tripId, boardingStop, droppingStop and seatNumber are required",
+          "tripId, boardingStop, droppingStop and seatNumbers are required",
       });
     }
 
-    // ----------------------------------
-    // Get trip
-    // ----------------------------------
+    // ======================================
+    // REMOVE DUPLICATES
+    // ======================================
+
+    const uniqueSeatNumbers = [
+      ...new Set(seatNumbers.map((seat) => String(seat).trim())),
+    ];
+
+    // ======================================
+    // GET TRIP
+    // ======================================
 
     const trip = await Trip.findById(tripId)
       .populate("route")
@@ -46,9 +60,9 @@ const lockSeat = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Find stops
-    // ----------------------------------
+    // ======================================
+    // FIND STOPS
+    // ======================================
 
     const fromStop = trip.route.stops.find(
       (stop) => stop._id.toString() === boardingStop.toString(),
@@ -65,9 +79,9 @@ const lockSeat = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Validate direction
-    // ----------------------------------
+    // ======================================
+    // VALIDATE DIRECTION
+    // ======================================
 
     if (fromStop.sequence >= toStop.sequence) {
       return res.status(400).json({
@@ -76,78 +90,121 @@ const lockSeat = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Validate seat
-    // ----------------------------------
+    // ======================================
+    // VALIDATE ALL SEATS
+    // ======================================
 
-    const seat = Number(seatNumber);
+    const parsedSeats = uniqueSeatNumbers.map((seatNumber) =>
+      Number(seatNumber),
+    );
 
-    if (!Number.isInteger(seat) || seat < 1 || seat > trip.vehicle.totalSeats) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid seat number",
-      });
+    for (const seat of parsedSeats) {
+      if (
+        !Number.isInteger(seat) ||
+        seat < 1 ||
+        seat > trip.vehicle.totalSeats
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid seat number: ${seat}`,
+        });
+      }
     }
 
-    // ----------------------------------
-    // Create lock
-    // ----------------------------------
+    // ======================================
+    // CREATE LOCKS
+    // ======================================
 
-    let lock;
+    const locks = [];
 
     try {
-      lock = await createSeatLock({
-        tripId,
+      for (const seat of parsedSeats) {
+        const lock = await createSeatLock({
+          tripId,
 
-        seatNumber: String(seat),
+          seatNumber: String(seat),
 
-        boardingSequence: fromStop.sequence,
+          boardingSequence: fromStop.sequence,
 
-        droppingSequence: toStop.sequence,
+          droppingSequence: toStop.sequence,
 
-        customerId: req.user.id,
-      });
+          customerId: req.user.id,
+        });
 
-      emitSeatUpdate({
-        tripId,
+        locks.push(lock);
 
-        seatNumber: lock.seatNumber,
+        emitSeatUpdate({
+          tripId,
 
-        status: "LOCKED",
+          seatNumber: lock.seatNumber,
 
-        boardingSequence: lock.boardingSequence,
+          status: "LOCKED",
 
-        droppingSequence: lock.droppingSequence,
-      });
+          boardingSequence: lock.boardingSequence,
+
+          droppingSequence: lock.droppingSequence,
+        });
+      }
     } catch (error) {
+      // ==================================
+      // IMPORTANT
+      // ==================================
+
+      /*
+       * If seat 1 gets locked successfully
+       * but seat 2 fails, release the locks
+       * already created by this request.
+       */
+
+      if (locks.length > 0) {
+        for (const lock of locks) {
+          await SeatLock.deleteOne({
+            _id: lock._id,
+          });
+
+          emitSeatUpdate({
+            tripId,
+
+            seatNumber: lock.seatNumber,
+
+            status: "AVAILABLE",
+
+            boardingSequence: lock.boardingSequence,
+
+            droppingSequence: lock.droppingSequence,
+          });
+        }
+      }
+
       if (error.message === "SEAT_ALREADY_BOOKED") {
         return res.status(409).json({
           success: false,
           message:
-            "This seat is already booked for the selected journey segment",
+            "One or more selected seats are already booked for this journey segment",
         });
       }
 
       if (error.message === "SEAT_ALREADY_LOCKED") {
         return res.status(409).json({
           success: false,
-          message: "This seat is temporarily locked by another customer",
+          message:
+            "One or more selected seats are temporarily locked by another customer",
         });
       }
 
       throw error;
     }
 
-    // ----------------------------------
-    // Response
-    // ----------------------------------
+    // ======================================
+    // RESPONSE
+    // ======================================
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
 
-      message: "Seat temporarily locked",
+      message: "Seats temporarily locked",
 
-      lock: {
+      locks: locks.map((lock) => ({
         id: lock._id,
 
         tripId: lock.trip,
@@ -159,12 +216,12 @@ const lockSeat = async (req, res) => {
         droppingSequence: lock.droppingSequence,
 
         expiresAt: lock.expiresAt,
-      },
+      })),
     });
   } catch (error) {
-    console.error("Lock seat error:", error);
+    console.error("Lock seats error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });

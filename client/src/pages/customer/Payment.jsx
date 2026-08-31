@@ -1,5 +1,4 @@
 import { useState } from "react";
-
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import api from "../../api/axios";
@@ -11,11 +10,48 @@ const Payment = () => {
 
   const navigate = useNavigate();
 
-  const { lock, trip, fromStop, toStop, selectedSeat } = location.state || {};
+  const {
+    locks,
+    lock,
+    trip,
+    fromStop,
+    toStop,
+    selectedSeats,
+    selectedSeat,
+    totalFare,
+  } = location.state || {};
+
+  // ======================================
+  // NORMALIZE LOCKS
+  // ======================================
+
+  const paymentLocks =
+    Array.isArray(locks) && locks.length > 0 ? locks : lock ? [lock] : [];
+
+  // ======================================
+  // NORMALIZE SEATS
+  // ======================================
+
+  const seats =
+    Array.isArray(selectedSeats) && selectedSeats.length > 0
+      ? selectedSeats
+      : selectedSeat
+        ? [selectedSeat]
+        : paymentLocks.map((item) => item.seatNumber);
+
+  // ======================================
+  // STATE
+  // ======================================
 
   const [loading, setLoading] = useState(false);
 
   const [error, setError] = useState("");
+
+  // ======================================
+  // CALCULATE DISPLAY TOTAL
+  // ======================================
+
+  const displayTotal = totalFare ?? Number(trip?.fare || 0) * seats.length;
 
   // ======================================
   // START PAYMENT
@@ -24,20 +60,43 @@ const Payment = () => {
   const handlePayment = async () => {
     try {
       setLoading(true);
+
       setError("");
 
-      if (!lock?.id) {
-        setError("Seat lock is missing or expired.");
+      // ==================================
+      // VALIDATE LOCKS
+      // ==================================
+
+      if (paymentLocks.length === 0) {
+        setError("Seat locks are missing or expired.");
+
+        setLoading(false);
 
         return;
       }
 
-      // --------------------------------
-      // Create Razorpay Order
-      // --------------------------------
+      // ==================================
+      // GET LOCK IDS
+      // ==================================
+
+      const lockIds = paymentLocks
+        .map((item) => item.id || item._id)
+        .filter(Boolean);
+
+      if (lockIds.length !== paymentLocks.length) {
+        setError("One or more seat locks are invalid.");
+
+        setLoading(false);
+
+        return;
+      }
+
+      // ==================================
+      // CREATE RAZORPAY ORDER
+      // ==================================
 
       const response = await api.post("/payments/order", {
-        lockId: lock.id,
+        lockIds,
       });
 
       const payment = response.data.payment;
@@ -46,17 +105,17 @@ const Payment = () => {
         throw new Error("Payment order was not created");
       }
 
-      // --------------------------------
-      // Make sure Razorpay is loaded
-      // --------------------------------
+      // ==================================
+      // CHECK RAZORPAY
+      // ==================================
 
       if (!window.Razorpay) {
         throw new Error("Razorpay Checkout is not loaded");
       }
 
-      // --------------------------------
-      // Razorpay Checkout
-      // --------------------------------
+      // ==================================
+      // RAZORPAY OPTIONS
+      // ==================================
 
       const options = {
         key: payment.razorpayKeyId,
@@ -67,20 +126,20 @@ const Payment = () => {
 
         name: "Public Transport System",
 
-        description: "Bus Ticket Booking",
+        description:
+          seats.length === 1
+            ? "Bus Ticket Booking"
+            : `${seats.length} Bus Tickets`,
 
         order_id: payment.razorpayOrderId,
 
         handler: async function (razorpayResponse) {
           try {
             setLoading(true);
-
-            // ------------------------
-            // Verify payment on server
-            // ------------------------
+            setError("");
 
             const verifyResponse = await api.post("/payments/verify", {
-              lockId: lock.id,
+              lockIds,
 
               razorpayPaymentId: razorpayResponse.razorpay_payment_id,
 
@@ -91,38 +150,47 @@ const Payment = () => {
 
             console.log("VERIFY RESPONSE:", verifyResponse.data);
 
-            const booking = verifyResponse.data?.booking;
+            // ==================================
+            // GET ALL BOOKINGS
+            // ==================================
 
-            if (!booking) {
-              console.error(
-                "Booking missing from payment verification response:",
-                verifyResponse.data,
-              );
+            const bookings = verifyResponse.data?.bookings || [];
 
+            if (bookings.length === 0) {
               throw new Error(
                 verifyResponse.data?.message ||
                   "Payment succeeded, but booking details were not returned.",
               );
             }
 
-            const bookingId = booking.id || booking._id;
+            // ==================================
+            // GO TO SUCCESS PAGE
+            // ==================================
 
-            if (!bookingId) {
+            const firstBooking = bookings[0];
+
+            const firstBookingId = firstBooking?.id || firstBooking?._id;
+
+            if (!firstBookingId) {
+              console.error("Invalid booking response:", bookings);
+
               throw new Error(
-                "Booking ID is missing from verification response.",
+                "Booking was created, but booking ID was not returned.",
               );
             }
 
-            navigate(`/customer/booking-success/${bookingId}`, {
+            navigate(`/customer/booking-success/${firstBookingId}`, {
               state: {
-                booking,
+                bookings,
               },
             });
           } catch (error) {
-            console.error(error);
+            console.error("Payment verification error:", error);
 
             setError(
-              error.response?.data?.message || "Payment verification failed",
+              error.response?.data?.message ||
+                error.message ||
+                "Payment verification failed",
             );
           } finally {
             setLoading(false);
@@ -139,6 +207,10 @@ const Payment = () => {
           color: "#2563eb",
         },
       };
+
+      // ==================================
+      // OPEN RAZORPAY
+      // ==================================
 
       const razorpay = new window.Razorpay(options);
 
@@ -165,75 +237,170 @@ const Payment = () => {
   };
 
   // ======================================
-  // MISSING PAYMENT INFORMATION
+  // MISSING INFORMATION
   // ======================================
 
-  if (!lock || !trip) {
+  if (paymentLocks.length === 0 || !trip) {
     return (
-      <div>
-        <h2>Payment information unavailable</h2>
+      <main className="page-container">
+        <section className="empty-state">
+          <div className="empty-icon">💳</div>
 
-        <p>Please select your seat again.</p>
+          <h2>Payment information unavailable</h2>
 
-        <button onClick={() => navigate("/customer/search")}>
-          Back to Search
-        </button>
-      </div>
+          <p>Please select your seats again.</p>
+
+          <button
+            className="primary-button"
+            onClick={() => navigate("/customer/search")}
+          >
+            Back to Search
+          </button>
+        </section>
+      </main>
     );
   }
 
   return (
-    <div>
-      <h1>Confirm & Pay</h1>
+    <main className="page-container payment-page">
+      <div className="page-heading">
+        <p className="eyebrow">SECURE CHECKOUT</p>
 
-      {/* ============================= */}
-      {/* TRIP */}
-      {/* ============================= */}
+        <h1>Confirm & Pay</h1>
 
-      <h2>{trip.route.name}</h2>
+        <p>Review your journey and complete your payment.</p>
+      </div>
 
-      <p>
-        {trip.boardingStop.name}
-        {" → "}
-        {trip.droppingStop.name}
-      </p>
+      {/* ==================================
+          TRIP
+          ================================== */}
 
-      <p>Date: {new Date(trip.date).toLocaleDateString()}</p>
+      <section className="payment-card card">
+        <div className="payment-trip-header">
+          <div>
+            <span className="trip-label">JOURNEY</span>
 
-      <p>Departure: {trip.departureTime}</p>
+            <h2>{trip.route?.name || "Bus Journey"}</h2>
+          </div>
 
-      {/* ============================= */}
-      {/* SEAT */}
-      {/* ============================= */}
+          <span className="payment-secure">🔒 Secure</span>
+        </div>
 
-      <p>
-        Seat: <strong>{selectedSeat}</strong>
-      </p>
+        <div className="payment-route">
+          <div>
+            <span>FROM</span>
 
-      {/* ============================= */}
-      {/* FARE */}
-      {/* ============================= */}
+            <strong>{trip.boardingStop?.name || fromStop}</strong>
+          </div>
 
-      <h2>₹{trip.fare}</h2>
+          <span>→</span>
 
-      <p>Your seat is temporarily reserved.</p>
+          <div>
+            <span>TO</span>
 
-      <p>Lock expires at: {new Date(lock.expiresAt).toLocaleTimeString()}</p>
+            <strong>{trip.droppingStop?.name || toStop}</strong>
+          </div>
+        </div>
 
-      {/* ============================= */}
-      {/* ERROR */}
-      {/* ============================= */}
+        {/* ==================================
+            TRIP INFO
+            ================================== */}
 
-      {error && <p>{error}</p>}
+        <div className="payment-info-grid">
+          <div>
+            <span>DATE</span>
 
-      {/* ============================= */}
-      {/* PAY */}
-      {/* ============================= */}
+            <strong>{new Date(trip.date).toLocaleDateString()}</strong>
+          </div>
 
-      <button onClick={handlePayment} disabled={loading}>
-        {loading ? "Processing..." : `Pay ₹${trip.fare}`}
-      </button>
-    </div>
+          <div>
+            <span>DEPARTURE</span>
+
+            <strong>{trip.departureTime}</strong>
+          </div>
+
+          <div>
+            <span>ARRIVAL</span>
+
+            <strong>{trip.arrivalTime || "-"}</strong>
+          </div>
+        </div>
+
+        {/* ==================================
+            SELECTED SEATS
+            ================================== */}
+
+        <div className="payment-seats">
+          <div className="payment-section-title">Selected Seats</div>
+
+          <div className="payment-seat-list">
+            {seats.map((seatNumber) => (
+              <span key={seatNumber} className="payment-seat">
+                Seat {seatNumber}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* ==================================
+            FARE
+            ================================== */}
+
+        <div className="payment-summary">
+          <div>
+            <span>Fare per seat</span>
+
+            <strong>₹{trip.fare}</strong>
+          </div>
+
+          <div>
+            <span>Seats</span>
+
+            <strong>{seats.length}</strong>
+          </div>
+
+          <div className="payment-total">
+            <span>Total</span>
+
+            <strong>₹{displayTotal}</strong>
+          </div>
+        </div>
+
+        {/* ==================================
+            LOCK
+            ================================== */}
+
+        <div className="payment-lock-info">
+          <span>🔒 Seats temporarily reserved</span>
+
+          {paymentLocks[0]?.expiresAt && (
+            <strong>
+              Expires at{" "}
+              {new Date(paymentLocks[0].expiresAt).toLocaleTimeString()}
+            </strong>
+          )}
+        </div>
+
+        {/* ==================================
+            ERROR
+            ================================== */}
+
+        {error && <div className="error-message">{error}</div>}
+
+        {/* ==================================
+            PAY
+            ================================== */}
+
+        <button
+          type="button"
+          className="primary-button payment-button"
+          onClick={handlePayment}
+          disabled={loading}
+        >
+          {loading ? "Processing..." : `Pay ₹${displayTotal}`}
+        </button>
+      </section>
+    </main>
   );
 };
 

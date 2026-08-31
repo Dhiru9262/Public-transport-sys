@@ -13,13 +13,19 @@ const AdminRoutes = () => {
 
   const [error, setError] = useState("");
 
-  const [showForm, setShowForm] = useState(false);
+  const [showRouteForm, setShowRouteForm] = useState(false);
+
+  const [showStopForm, setShowStopForm] = useState(false);
 
   const [routeName, setRouteName] = useState("");
 
+  const [stopName, setStopName] = useState("");
+
   const [selectedStops, setSelectedStops] = useState([]);
 
-  const [saving, setSaving] = useState(false);
+  const [savingRoute, setSavingRoute] = useState(false);
+
+  const [savingStop, setSavingStop] = useState(false);
 
   // ==========================================
   // LOAD ROUTES + STOPS
@@ -32,17 +38,18 @@ const AdminRoutes = () => {
 
       const [routesResponse, stopsResponse] = await Promise.all([
         api.get("/routes"),
-
         api.get("/routes/stops"),
       ]);
 
-      setRoutes(routesResponse.data.routes || []);
+      setRoutes(routesResponse.data?.routes || []);
 
-      setStops(stopsResponse.data.stops || []);
+      setStops(stopsResponse.data?.stops || []);
     } catch (error) {
       console.error("Load admin route data error:", error);
 
-      setError(error.response?.data?.message || "Unable to load routes");
+      setError(
+        error.response?.data?.message || "Unable to load routes and stops",
+      );
     } finally {
       setLoading(false);
     }
@@ -53,7 +60,64 @@ const AdminRoutes = () => {
   }, []);
 
   // ==========================================
-  // ADD / REMOVE STOP
+  // CREATE STOP
+  // ==========================================
+
+  const handleCreateStop = async (event) => {
+    event.preventDefault();
+
+    const trimmedName = stopName.trim();
+
+    if (!trimmedName) {
+      setError("Please enter a stop name.");
+      return;
+    }
+
+    try {
+      setSavingStop(true);
+      setError("");
+
+      const response = await api.post("/routes/stops", {
+        name: trimmedName,
+      });
+
+      const createdStop = response.data?.stop;
+
+      if (createdStop) {
+        setStops((current) => {
+          const alreadyExists = current.some(
+            (stop) =>
+              stop.name.trim().toLowerCase() ===
+              createdStop.name.trim().toLowerCase(),
+          );
+
+          if (alreadyExists) {
+            return current;
+          }
+
+          return [...current, createdStop].sort((a, b) =>
+            a.name.localeCompare(b.name),
+          );
+        });
+      }
+
+      setStopName("");
+
+      setShowStopForm(false);
+
+      // Refresh from backend so UI and database are synchronized.
+      await loadData();
+    } catch (error) {
+      console.error("Create stop error:", error);
+
+      setError(error.response?.data?.message || "Unable to create stop");
+    } finally {
+      setSavingStop(false);
+    }
+  };
+
+  // ==========================================
+  // TOGGLE STOP
   // ==========================================
 
   const toggleStop = (stopId) => {
@@ -74,28 +138,35 @@ const AdminRoutes = () => {
     event.preventDefault();
 
     if (!routeName.trim()) {
-      setError("Please enter a route name");
-
+      setError("Please enter a route name.");
       return;
     }
 
     if (selectedStops.length < 2) {
-      setError("A route needs at least two stops");
-
+      setError("A route needs at least two stops.");
       return;
     }
 
     try {
-      setSaving(true);
+      setSavingRoute(true);
       setError("");
 
-      const routeStops = selectedStops.map((stopId) => {
-        const stop = stops.find((item) => item._id === stopId);
+      const routeStops = selectedStops
+        .map((stopId) => {
+          const stop = stops.find((item) => item._id === stopId);
 
-        return {
-          name: stop.name,
-        };
-      });
+          return stop
+            ? {
+                name: stop.name,
+              }
+            : null;
+        })
+        .filter(Boolean);
+
+      if (routeStops.length < 2) {
+        setError("Please select at least two valid stops.");
+        return;
+      }
 
       await api.post("/routes", {
         name: routeName.trim(),
@@ -106,7 +177,7 @@ const AdminRoutes = () => {
 
       setSelectedStops([]);
 
-      setShowForm(false);
+      setShowRouteForm(false);
 
       await loadData();
     } catch (error) {
@@ -114,7 +185,7 @@ const AdminRoutes = () => {
 
       setError(error.response?.data?.message || "Unable to create route");
     } finally {
-      setSaving(false);
+      setSavingRoute(false);
     }
   };
 
@@ -125,7 +196,7 @@ const AdminRoutes = () => {
   if (loading) {
     return (
       <main className="page-container admin-routes-page">
-        <div className="loading-state">Loading routes...</div>
+        <div className="loading-state">Loading routes and stops...</div>
       </main>
     );
   }
@@ -146,15 +217,26 @@ const AdminRoutes = () => {
 
           <h1>Routes & Stops</h1>
 
-          <p>Manage the routes and stops used by your buses.</p>
+          <p>Manage the stops and routes used by your buses.</p>
         </div>
 
-        <button
-          className="primary-button"
-          onClick={() => setShowForm((value) => !value)}
-        >
-          {showForm ? "Close" : "+ Create Route"}
-        </button>
+        <div className="admin-route-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setShowStopForm((current) => !current)}
+          >
+            {showStopForm ? "Close Stop Form" : "+ Create Stop"}
+          </button>
+
+          <button
+            type="button"
+            className="primary-button"
+            onClick={() => setShowRouteForm((current) => !current)}
+          >
+            {showRouteForm ? "Close" : "+ Create Route"}
+          </button>
+        </div>
       </div>
 
       {/* ================================= */}
@@ -164,28 +246,91 @@ const AdminRoutes = () => {
       {error && <div className="error-message">{error}</div>}
 
       {/* ================================= */}
-      {/* CREATE ROUTE FORM */}
+      {/* CREATE STOP */}
       {/* ================================= */}
 
-      {showForm && (
+      {showStopForm && (
+        <section className="card route-form-card">
+          <div className="section-title">
+            <p className="eyebrow">NEW STOP</p>
+
+            <h2>Create a stop</h2>
+
+            <p>
+              Add a boarding or dropping location that can be used while
+              creating routes.
+            </p>
+          </div>
+
+          <form onSubmit={handleCreateStop}>
+            <div className="input-group">
+              <label htmlFor="stop-name">Stop Name</label>
+
+              <input
+                id="stop-name"
+                type="text"
+                placeholder="Example: Haridwar Bus Stand"
+                value={stopName}
+                onChange={(event) => setStopName(event.target.value)}
+                autoComplete="off"
+              />
+            </div>
+
+            <div className="form-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setShowStopForm(false);
+                  setStopName("");
+                  setError("");
+                }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={savingStop || !stopName.trim()}
+              >
+                {savingStop ? "Creating..." : "Create Stop"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* ================================= */}
+      {/* CREATE ROUTE */}
+      {/* ================================= */}
+
+      {showRouteForm && (
         <section className="card route-form-card">
           <div className="section-title">
             <p className="eyebrow">NEW ROUTE</p>
 
             <h2>Create a route</h2>
+
+            <p>Select stops in the order in which the bus will travel.</p>
           </div>
 
           <form onSubmit={handleCreateRoute}>
             <div className="input-group">
-              <label>Route Name</label>
+              <label htmlFor="route-name">Route Name</label>
 
               <input
+                id="route-name"
                 type="text"
                 placeholder="Example: Haridwar - Delhi"
                 value={routeName}
                 onChange={(event) => setRouteName(event.target.value)}
               />
             </div>
+
+            {/* ================================= */}
+            {/* STOP SELECTION */}
+            {/* ================================= */}
 
             <div className="route-stop-selection">
               <div>
@@ -200,12 +345,24 @@ const AdminRoutes = () => {
 
                   <h3>No stops available</h3>
 
-                  <p>Create stops first before creating a route.</p>
+                  <p>Create your first stop using the Create Stop button.</p>
+
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => setShowStopForm(true)}
+                  >
+                    + Create Stop
+                  </button>
                 </div>
               ) : (
                 <div className="stop-selection-list">
-                  {stops.map((stop, index) => {
+                  {stops.map((stop) => {
                     const selected = selectedStops.includes(stop._id);
+
+                    const selectedNumber = selected
+                      ? selectedStops.indexOf(stop._id) + 1
+                      : null;
 
                     return (
                       <button
@@ -215,9 +372,7 @@ const AdminRoutes = () => {
                         onClick={() => toggleStop(stop._id)}
                       >
                         <span className="stop-number">
-                          {selected
-                            ? selectedStops.indexOf(stop._id) + 1
-                            : index + 1}
+                          {selected ? selectedNumber : "•"}
                         </span>
 
                         <span className="stop-name">{stop.name}</span>
@@ -230,7 +385,9 @@ const AdminRoutes = () => {
               )}
             </div>
 
+            {/* ================================= */}
             {/* SELECTED STOPS */}
+            {/* ================================= */}
 
             {selectedStops.length > 0 && (
               <div className="selected-stops-preview">
@@ -248,14 +405,19 @@ const AdminRoutes = () => {
               </div>
             )}
 
+            {/* ================================= */}
+            {/* FORM ACTIONS */}
+            {/* ================================= */}
+
             <div className="form-actions">
               <button
                 type="button"
                 className="secondary-button"
                 onClick={() => {
-                  setShowForm(false);
+                  setShowRouteForm(false);
                   setSelectedStops([]);
                   setRouteName("");
+                  setError("");
                 }}
               >
                 Cancel
@@ -264,14 +426,58 @@ const AdminRoutes = () => {
               <button
                 type="submit"
                 className="primary-button"
-                disabled={saving || stops.length < 2}
+                disabled={
+                  savingRoute || stops.length < 2 || selectedStops.length < 2
+                }
               >
-                {saving ? "Creating..." : "Create Route"}
+                {savingRoute ? "Creating..." : "Create Route"}
               </button>
             </div>
           </form>
         </section>
       )}
+
+      {/* ================================= */}
+      {/* AVAILABLE STOPS */}
+      {/* ================================= */}
+
+      <section className="admin-route-section">
+        <div className="section-title">
+          <p className="eyebrow">AVAILABLE LOCATIONS</p>
+
+          <h2>Stops</h2>
+
+          <p>These stops are available when creating a route.</p>
+        </div>
+
+        {stops.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-icon">📍</div>
+
+            <h3>No stops created</h3>
+
+            <p>Create your first stop to start building routes.</p>
+
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setShowStopForm(true)}
+            >
+              + Create Stop
+            </button>
+          </div>
+        ) : (
+          <div className="stop-selection-list admin-stops-list">
+            {stops.map((stop, index) => (
+              <div className="stop-option" key={stop._id || index}>
+                <span className="stop-number">{index + 1}</span>
+
+                <span className="stop-name">{stop.name}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* ================================= */}
       {/* EXISTING ROUTES */}

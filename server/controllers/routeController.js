@@ -1,4 +1,5 @@
 const Route = require("../models/Route");
+const Stop = require("../models/Stop");
 
 // =========================
 // CREATE ROUTE
@@ -29,7 +30,6 @@ const createRoute = async (req, res) => {
       });
     }
 
-    // Validate stop names
     for (const stop of stops) {
       if (!stop.name || stop.name.trim() === "") {
         return res.status(400).json({
@@ -39,7 +39,6 @@ const createRoute = async (req, res) => {
       }
     }
 
-    // Generate sequence on backend
     const formattedStops = stops.map((stop, index) => ({
       name: stop.name.trim(),
       sequence: index + 1,
@@ -50,7 +49,25 @@ const createRoute = async (req, res) => {
       stops: formattedStops,
     });
 
-    res.status(201).json({
+    // Also make sure these stops exist
+    // in the global Stop collection.
+    for (const stop of formattedStops) {
+      await Stop.findOneAndUpdate(
+        {
+          name: stop.name,
+        },
+        {
+          name: stop.name,
+        },
+        {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true,
+        },
+      );
+    }
+
+    return res.status(201).json({
       success: true,
       message: "Route created successfully",
       route,
@@ -58,9 +75,70 @@ const createRoute = async (req, res) => {
   } catch (error) {
     console.error("Create route error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
+    });
+  }
+};
+
+// =========================
+// CREATE STOP
+// =========================
+
+const createStop = async (req, res) => {
+  try {
+    const { name } = req.body;
+
+    if (!name || !name.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Stop name is required",
+      });
+    }
+
+    const stopName = name.trim();
+
+    // Check manually so we can return
+    // a friendly error message.
+    const existingStop = await Stop.findOne({
+      name: stopName,
+    }).collation({
+      locale: "en",
+      strength: 2,
+    });
+
+    if (existingStop) {
+      return res.status(409).json({
+        success: false,
+        message: "This stop already exists",
+        stop: existingStop,
+      });
+    }
+
+    const stop = await Stop.create({
+      name: stopName,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Stop created successfully",
+      stop,
+    });
+  } catch (error) {
+    console.error("Create stop error:", error);
+
+    // Duplicate key protection
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This stop already exists",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to create stop",
     });
   }
 };
@@ -71,9 +149,11 @@ const createRoute = async (req, res) => {
 
 const getRoutes = async (req, res) => {
   try {
-    const routes = await Route.find().sort({ createdAt: -1 });
+    const routes = await Route.find().sort({
+      createdAt: -1,
+    });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: routes.length,
       routes,
@@ -81,7 +161,7 @@ const getRoutes = async (req, res) => {
   } catch (error) {
     console.error("Get routes error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -103,14 +183,14 @@ const getRoute = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       route,
     });
   } catch (error) {
     console.error("Get route error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -166,11 +246,28 @@ const updateRoute = async (req, res) => {
         name: stop.name.trim(),
         sequence: index + 1,
       }));
+
+      // Keep global stops synchronized.
+      for (const stop of route.stops) {
+        await Stop.findOneAndUpdate(
+          {
+            name: stop.name,
+          },
+          {
+            name: stop.name,
+          },
+          {
+            upsert: true,
+            new: true,
+            setDefaultsOnInsert: true,
+          },
+        );
+      }
     }
 
     await route.save();
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Route updated successfully",
       route,
@@ -178,7 +275,7 @@ const updateRoute = async (req, res) => {
   } catch (error) {
     console.error("Update route error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -213,7 +310,7 @@ const updateRouteStatus = async (req, res) => {
 
     await route.save();
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: `Route ${status.toLowerCase()} successfully`,
       route,
@@ -221,7 +318,7 @@ const updateRouteStatus = async (req, res) => {
   } catch (error) {
     console.error("Update route status error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -232,24 +329,33 @@ const updateRouteStatus = async (req, res) => {
 // GET ALL STOPS
 // ======================================
 
-// ======================================
-// GET ALL UNIQUE STOPS
-// ======================================
-
 const getAllStops = async (req, res) => {
   try {
+    // Global stops created from Admin UI
+    const globalStops = await Stop.find().sort({
+      name: 1,
+    });
+
+    // Existing embedded stops from old routes
     const routes = await Route.find({}).select("stops");
 
     const stopMap = new Map();
 
+    // First add global stops
+    for (const stop of globalStops) {
+      const key = stop.name.trim().toLowerCase();
+
+      if (!stopMap.has(key)) {
+        stopMap.set(key, {
+          _id: stop._id,
+          name: stop.name.trim(),
+        });
+      }
+    }
+
+    // Then add old embedded route stops
     for (const route of routes) {
       for (const stop of route.stops) {
-        // Same city can have different MongoDB
-        // IDs because stops are embedded inside routes.
-        //
-        // Therefore, for the global stop list,
-        // deduplicate by NAME instead of _id.
-
         const key = stop.name.trim().toLowerCase();
 
         if (!stopMap.has(key)) {
@@ -265,7 +371,7 @@ const getAllStops = async (req, res) => {
       a.name.localeCompare(b.name),
     );
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: stops.length,
       stops,
@@ -273,7 +379,7 @@ const getAllStops = async (req, res) => {
   } catch (error) {
     console.error("Get all stops error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -282,6 +388,7 @@ const getAllStops = async (req, res) => {
 
 module.exports = {
   createRoute,
+  createStop,
   getRoutes,
   getRoute,
   updateRoute,

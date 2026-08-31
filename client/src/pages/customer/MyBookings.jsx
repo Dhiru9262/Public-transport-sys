@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-
 import { Link } from "react-router-dom";
 
 import api from "../../api/axios";
@@ -7,15 +6,57 @@ import api from "../../api/axios";
 const MyBookings = () => {
   const [bookings, setBookings] = useState([]);
 
-  const [cancellingId, setCancellingId] = useState(null);
-
   const [loading, setLoading] = useState(true);
 
   const [error, setError] = useState("");
 
-  const handleCancel = async (bookingId) => {
+  const [cancellingId, setCancellingId] = useState(null);
+
+  // ======================================
+  // LOAD BOOKINGS
+  // ======================================
+
+  const loadBookings = async () => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await api.get("/customer/bookings");
+
+      setBookings(response.data?.bookings || []);
+    } catch (error) {
+      console.error("Load bookings error:", error);
+
+      setError(error.response?.data?.message || "Unable to load bookings");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadBookings();
+  }, []);
+
+  // ======================================
+  // CANCEL ENTIRE TICKET
+  // ======================================
+
+  const handleCancel = async (booking) => {
+    if (!booking?.id) {
+      return;
+    }
+
+    const seats = booking.seats || [];
+
+    const seatNumbers = seats
+      .map((seat) => seat.seatNumber)
+      .filter(Boolean)
+      .join(", ");
+
+    const totalFare = Number(booking.totalFare || 0);
+
     const confirmed = window.confirm(
-      "Are you sure you want to cancel this booking? The payment will be refunded.",
+      `Cancel this entire ticket?\n\nSeats: ${seatNumbers}\nTotal refund: ₹${totalFare}\n\nAll seats in this ticket will be cancelled.`,
     );
 
     if (!confirmed) {
@@ -23,50 +64,25 @@ const MyBookings = () => {
     }
 
     try {
-      setCancellingId(bookingId);
+      setCancellingId(booking.id);
 
-      const response = await api.patch(`/bookings/${bookingId}/cancel`);
+      setError("");
 
-      alert(response.data.message);
+      const response = await api.post(
+        `/customer/bookings/${booking.id}/cancel`,
+      );
 
-      // Refresh booking list
+      alert(response.data?.message || "Ticket cancelled successfully.");
 
-      const bookingsResponse = await api.get("/customer/bookings");
-
-      setBookings(bookingsResponse.data.bookings || []);
+      await loadBookings();
     } catch (error) {
-      console.error("Cancel booking error:", error);
+      console.error("Cancel ticket error:", error);
 
-      alert(error.response?.data?.message || "Unable to cancel booking");
+      setError(error.response?.data?.message || "Unable to cancel ticket");
     } finally {
       setCancellingId(null);
     }
   };
-
-  // ======================================
-  // LOAD BOOKINGS
-  // ======================================
-
-  useEffect(() => {
-    const loadBookings = async () => {
-      try {
-        setLoading(true);
-        setError("");
-
-        const response = await api.get("/customer/bookings");
-
-        setBookings(response.data.bookings || []);
-      } catch (error) {
-        console.error("Load bookings error:", error);
-
-        setError(error.response?.data?.message || "Unable to load bookings");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadBookings();
-  }, []);
 
   // ======================================
   // LOADING
@@ -74,7 +90,7 @@ const MyBookings = () => {
 
   if (loading) {
     return (
-      <main className="page-container bookings-page">
+      <main className="page-container">
         <div className="loading-state">Loading your bookings...</div>
       </main>
     );
@@ -87,178 +103,258 @@ const MyBookings = () => {
   return (
     <main className="page-container bookings-page">
       <div className="page-heading">
-        <p className="eyebrow">YOUR TRAVEL</p>
+        <p className="eyebrow">YOUR JOURNEY</p>
 
         <h1>My Bookings</h1>
 
-        <p>Manage your upcoming and previous journeys.</p>
+        <p>View and manage your bus tickets.</p>
       </div>
 
-      {/* ============================== */}
-      {/* ERROR */}
-      {/* ============================== */}
+      {/* ==================================
+          ERROR
+          ================================== */}
 
       {error && <div className="error-message">{error}</div>}
 
-      {/* ============================== */}
-      {/* NO BOOKINGS */}
-      {/* ============================== */}
+      {/* ==================================
+          EMPTY
+          ================================== */}
 
       {!error && bookings.length === 0 && (
-        <div className="empty-state">
+        <section className="empty-state">
           <div className="empty-icon">🎫</div>
 
           <h3>No bookings yet</h3>
 
-          <p>Your confirmed trips will appear here.</p>
-
-          <br />
+          <p>Your bus tickets will appear here.</p>
 
           <Link to="/customer/search" className="primary-button">
             Search Trips
           </Link>
-        </div>
+        </section>
       )}
 
-      {/* ============================== */}
-      {/* BOOKING LIST */}
-      {/* ============================== */}
+      {/* ==================================
+          BOOKINGS
+          ================================== */}
 
       {bookings.length > 0 && (
-        <div className="booking-list">
-          {bookings.map((booking) => (
-            <article
-              className="booking-card"
-              key={booking.bookingId || booking._id || booking.bookingNumber}
-            >
-              {/* ---------------------- */}
-              {/* HEADER */}
-              {/* ---------------------- */}
+        <section className="booking-list">
+          {bookings.map((booking) => {
+            const bookingId = booking.id || booking.bookingId || booking._id;
 
-              <div className="booking-card-top">
-                <div>
-                  <span>BOOKING</span>
+            const seats = Array.isArray(booking.seats) ? booking.seats : [];
 
-                  <strong>{booking.bookingNumber}</strong>
-                </div>
+            const seatNumbers = seats
+              .map((seat) => seat.seatNumber)
+              .filter(Boolean);
 
-                <span
-                  className={`status-badge ${
-                    booking.status === "CONFIRMED"
-                      ? "status-confirmed"
-                      : booking.status === "CANCELLED"
-                        ? "status-cancelled"
-                        : "status-pending"
-                  }`}
-                >
-                  {booking.status}
-                </span>
-              </div>
+            const totalSeats = booking.totalSeats || seats.length || 1;
 
-              {/* ---------------------- */}
-              {/* ROUTE */}
-              {/* ---------------------- */}
+            const totalFare = Number(booking.totalFare || 0);
 
-              <div className="booking-route">
-                <div>
-                  <span>FROM</span>
+            const isCancelled = booking.status === "CANCELLED";
 
-                  <strong>{booking.boardingStop}</strong>
-                </div>
+            const isCancelling = cancellingId === bookingId;
 
-                <div className="booking-arrow">→</div>
+            return (
+              <article
+                className="booking-card"
+                key={bookingId || booking.bookingNumber}
+              >
+                {/* ==========================
+                      HEADER
+                      ========================== */}
 
-                <div>
-                  <span>TO</span>
-
-                  <strong>{booking.droppingStop}</strong>
-                </div>
-              </div>
-
-              {/* ---------------------- */}
-              {/* DETAILS */}
-              {/* ---------------------- */}
-
-              <div className="booking-meta">
-                <div>
-                  <span>SEAT</span>
-
-                  <strong>{booking.seatNumber}</strong>
-                </div>
-
-                <div>
-                  <span>FARE</span>
-
-                  <strong>₹{booking.fare}</strong>
-                </div>
-
-                <div>
-                  <span>PAYMENT</span>
-
-                  <strong>{booking.paymentStatus}</strong>
-                </div>
-              </div>
-
-              {/* ---------------------- */}
-              {/* DRIVER */}
-              {/* ---------------------- */}
-
-              {booking.driver && (
-                <div className="booking-driver">
+                <div className="booking-card-header">
                   <div>
-                    <span>DRIVER</span>
+                    <span className="trip-label">TICKET</span>
 
-                    <strong>{booking.driver.name}</strong>
+                    <h2>{booking.bookingNumber || "Booking"}</h2>
                   </div>
 
-                  {booking.driver.phone && (
-                    <a
-                      href={`tel:${booking.driver.phone}`}
-                      className="call-driver"
+                  <span
+                    className={`status-badge ${
+                      booking.status === "CONFIRMED"
+                        ? "status-confirmed"
+                        : booking.status === "CANCELLED"
+                          ? "status-cancelled"
+                          : ""
+                    }`}
+                  >
+                    {booking.status}
+                  </span>
+                </div>
+
+                {/* ==========================
+                      ROUTE
+                      ========================== */}
+
+                <div className="booking-route">
+                  <div>
+                    <span>FROM</span>
+
+                    <strong>{booking.boardingStop || "-"}</strong>
+                  </div>
+
+                  <span className="booking-route-arrow">→</span>
+
+                  <div>
+                    <span>TO</span>
+
+                    <strong>{booking.droppingStop || "-"}</strong>
+                  </div>
+                </div>
+
+                {/* ==========================
+                      TRIP
+                      ========================== */}
+
+                <div className="booking-details-grid">
+                  <div>
+                    <span>ROUTE</span>
+
+                    <strong>{booking.route?.name || "-"}</strong>
+                  </div>
+
+                  <div>
+                    <span>DATE</span>
+
+                    <strong>
+                      {booking.trip?.date
+                        ? new Date(booking.trip.date).toLocaleDateString()
+                        : "-"}
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>DEPARTURE</span>
+
+                    <strong>{booking.trip?.departureTime || "-"}</strong>
+                  </div>
+
+                  <div>
+                    <span>SEATS</span>
+
+                    <strong>{totalSeats}</strong>
+                  </div>
+
+                  <div>
+                    <span>SEAT NUMBERS</span>
+
+                    <strong>{seatNumbers.join(", ") || "-"}</strong>
+                  </div>
+
+                  <div>
+                    <span>TOTAL FARE</span>
+
+                    <strong>₹{totalFare}</strong>
+                  </div>
+
+                  <div>
+                    <span>PAYMENT</span>
+
+                    <strong>{booking.paymentStatus || "-"}</strong>
+                  </div>
+                </div>
+
+                {/* ==========================
+                      INDIVIDUAL SEAT BREAKDOWN
+                      ========================== */}
+
+                {seats.length > 0 && (
+                  <div className="booking-seat-summary">
+                    <div className="booking-seat-summary-header">
+                      <span>SEAT</span>
+
+                      <span>FARE</span>
+                    </div>
+
+                    {seats.map((seat, index) => (
+                      <div
+                        className="booking-seat-row"
+                        key={seat.bookingId || `${seat.seatNumber}-${index}`}
+                      >
+                        <span>Seat {seat.seatNumber}</span>
+
+                        <strong>₹{Number(seat.fare || 0)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* ==========================
+                      DRIVER
+                      ========================== */}
+
+                {booking.driver && (
+                  <div className="booking-driver">
+                    <div>
+                      <span>DRIVER</span>
+
+                      <strong>
+                        {booking.driver.name || "Assigned driver"}
+                      </strong>
+                    </div>
+
+                    {booking.driver.phone && (
+                      <a
+                        href={`tel:${booking.driver.phone}`}
+                        className="call-driver"
+                      >
+                        📞 Call Driver
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {/* ==========================
+                      ACTIONS
+                      ========================== */}
+
+                <div className="booking-card-footer">
+                  {bookingId ? (
+                    <Link
+                      to={`/customer/bookings/${bookingId}`}
+                      className="primary-button"
                     >
-                      📞 Call
-                    </a>
+                      View Ticket
+                    </Link>
+                  ) : (
+                    <button type="button" className="primary-button" disabled>
+                      Ticket Unavailable
+                    </button>
+                  )}
+
+                  {!isCancelled && booking.canCancel && (
+                    <button
+                      type="button"
+                      className="secondary-button cancel-ticket-button"
+                      onClick={() => handleCancel(booking)}
+                      disabled={isCancelling}
+                    >
+                      {isCancelling ? "Cancelling..." : "Cancel Ticket"}
+                    </button>
                   )}
                 </div>
-              )}
-              {booking.status === "CONFIRMED" && (
-                <div className="booking-actions">
-                  <Link
-                    to={`/customer/bookings/${booking.bookingId}`}
-                    className="primary-button"
-                  >
-                    View Ticket
-                  </Link>
-                  <button
-                    className="cancel-booking-button"
-                    disabled={
-                      cancellingId === (booking.bookingId || booking._id)
-                    }
-                    onClick={() =>
-                      handleCancel(booking.bookingId || booking._id)
-                    }
-                  >
-                    {cancellingId === (booking.bookingId || booking._id)
-                      ? "Cancelling..."
-                      : "Cancel Booking"}
-                  </button>
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
-      )}
 
-      {/* ============================== */}
-      {/* BOOK MORE */}
-      {/* ============================== */}
+                {/* ==========================
+                      CANCELLED INFO
+                      ========================== */}
 
-      {bookings.length > 0 && (
-        <div className="book-more">
-          <Link to="/customer/search" className="secondary-button">
-            + Book Another Trip
-          </Link>
-        </div>
+                {isCancelled && (
+                  <div className="booking-cancelled-info">
+                    <strong>Ticket Cancelled</strong>
+
+                    {booking.refundedAmount > 0 && (
+                      <span>Refund: ₹{booking.refundedAmount}</span>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </section>
       )}
     </main>
   );

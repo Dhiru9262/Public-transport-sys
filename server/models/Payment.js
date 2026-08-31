@@ -2,16 +2,20 @@ const mongoose = require("mongoose");
 
 const paymentSchema = new mongoose.Schema(
   {
-    booking: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "Booking",
-      default: null,
-    },
-    lock: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "SeatLock",
-      required: true,
-    },
+    bookings: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Booking",
+      },
+    ],
+
+    locks: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "SeatLock",
+      },
+    ],
+
     customer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -44,6 +48,7 @@ const paymentSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+
     webhookEventId: {
       type: String,
       default: undefined,
@@ -60,14 +65,17 @@ const paymentSchema = new mongoose.Schema(
       default: "CREATED",
     },
 
+    // Last refund ID.
     refundId: {
       type: String,
       default: null,
     },
 
+    // Total amount refunded across all seats.
     refundedAmount: {
       type: Number,
       default: 0,
+      min: 0,
     },
 
     refundedAt: {
@@ -84,6 +92,7 @@ paymentSchema.index(
   { webhookEventId: 1 },
   {
     unique: true,
+
     partialFilterExpression: {
       webhookEventId: {
         $type: "string",
@@ -91,12 +100,17 @@ paymentSchema.index(
     },
   },
 );
+
 paymentSchema.index({
   status: 1,
+
   createdAt: 1,
 });
+
 paymentSchema.index({
   customer: 1,
+
   createdAt: -1,
 });
+
 module.exports = mongoose.model("Payment", paymentSchema);

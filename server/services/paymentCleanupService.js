@@ -7,42 +7,57 @@ const SeatLock = require("../models/SeatLock");
 
 const expireAbandonedPayments = async () => {
   try {
-    const now = new Date();
+    // Payments that are still CREATED
+    // and are old enough to be considered abandoned.
 
-    // Find payments that are still CREATED
-    // but whose associated seat lock has expired
+    const expiryTime = new Date(Date.now() - 15 * 60 * 1000);
+
     const payments = await Payment.find({
       status: "CREATED",
-      booking: null,
-    }).populate("lock");
 
-    let expiredCount = 0;
+      createdAt: {
+        $lt: expiryTime,
+      },
+    });
 
-    for (const payment of payments) {
-      // If the lock no longer exists,
-      // MongoDB TTL may already have removed it.
-      if (!payment.lock) {
-        payment.status = "EXPIRED";
-
-        await payment.save();
-
-        expiredCount++;
-
-        continue;
-      }
-
-      // If lock has expired
-      if (payment.lock.expiresAt <= now) {
-        payment.status = "EXPIRED";
-
-        await payment.save();
-
-        expiredCount++;
-      }
+    if (payments.length === 0) {
+      return;
     }
 
-    if (expiredCount > 0) {
-      console.log(`Expired ${expiredCount} abandoned payment(s)`);
+    for (const payment of payments) {
+      try {
+        // ==================================
+        // GET PAYMENT LOCKS
+        // ==================================
+
+        const lockIds = Array.isArray(payment.locks) ? payment.locks : [];
+
+        // ==================================
+        // RELEASE LOCKS
+        // ==================================
+
+        if (lockIds.length > 0) {
+          await SeatLock.deleteMany({
+            _id: {
+              $in: lockIds,
+            },
+          });
+        }
+
+        // ==================================
+        // MARK PAYMENT EXPIRED
+        // ==================================
+
+        payment.status = "EXPIRED";
+
+        await payment.save();
+
+        console.log(`Payment ${payment.razorpayOrderId} expired`);
+
+        console.log(`Released ${lockIds.length} seat lock(s)`);
+      } catch (error) {
+        console.error(`Failed to cleanup payment ${payment._id}:`, error);
+      }
     }
   } catch (error) {
     console.error("Payment cleanup error:", error);

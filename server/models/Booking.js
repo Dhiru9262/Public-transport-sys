@@ -8,19 +8,22 @@ const bookingSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Online booking:
-    // linked to the logged-in CUSTOMER.
-    //
-    // Offline booking:
-    // this can be null because the passenger
-    // may not have a customer account.
     customer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
     },
 
-    // Used for offline / counter bookings.
+    // ======================================
+    // DRIVER WHO CREATED OFFLINE BOOKING
+    // ======================================
+
+    bookedByDriver: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     passengerName: {
       type: String,
       trim: true,
@@ -89,24 +92,46 @@ const bookingSchema = new mongoose.Schema(
       default: "PENDING",
     },
 
-    // How the booking was created.
     bookingType: {
       type: String,
       enum: ["ONLINE", "OFFLINE"],
       default: "ONLINE",
     },
 
-    // How the passenger paid.
     paymentMethod: {
       type: String,
       enum: ["RAZORPAY", "CASH", "COUNTER"],
       default: "RAZORPAY",
+    },
+
+    // ======================================
+    // CANCELLATION
+    // ======================================
+
+    cancelledAt: {
+      type: Date,
+      default: null,
+    },
+
+    refundId: {
+      type: String,
+      default: null,
+    },
+
+    refundedAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
   },
   {
     timestamps: true,
   },
 );
+
+// ======================================
+// INDEXES
+// ======================================
 
 bookingSchema.index({
   trip: 1,
@@ -126,6 +151,13 @@ bookingSchema.index({
 
 bookingSchema.index({
   customer: 1,
+  status: 1,
+});
+
+// Driver's offline bookings
+bookingSchema.index({
+  bookedByDriver: 1,
+  bookingType: 1,
   status: 1,
 });
 

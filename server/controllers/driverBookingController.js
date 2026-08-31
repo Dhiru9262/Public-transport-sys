@@ -1,10 +1,15 @@
+const mongoose = require("mongoose");
+
 const Trip = require("../models/Trip");
 const Booking = require("../models/Booking");
 const Fare = require("../models/Fare");
 
 const { isSeatAvailable } = require("../services/seatService");
+
 const generateBookingNumber = require("../utils/generateBookingNumber");
+
 const { emitSeatUpdate } = require("../socket/seatSocket");
+
 // ======================================
 // MY ASSIGNED TRIPS
 // ======================================
@@ -42,13 +47,15 @@ const getMyTrips = async (req, res) => {
       vehicle: trip.vehicle
         ? {
             vehicleNumber: trip.vehicle.vehicleNumber,
+
             type: trip.vehicle.type,
+
             totalSeats: trip.vehicle.totalSeats,
           }
         : null,
     }));
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: result.length,
       trips: result,
@@ -56,7 +63,7 @@ const getMyTrips = async (req, res) => {
   } catch (error) {
     console.error("Get assigned trips error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -64,17 +71,12 @@ const getMyTrips = async (req, res) => {
 };
 
 // ======================================
-// PASSENGERS OF MY ASSIGNED TRIP
+// PASSENGERS OF ASSIGNED TRIP
 // ======================================
 
 const getTripPassengers = async (req, res) => {
   try {
     const { tripId } = req.params;
-
-    // ----------------------------------
-    // Verify that this trip is assigned
-    // to the logged-in AGENT
-    // ----------------------------------
 
     const trip = await Trip.findOne({
       _id: tripId,
@@ -90,22 +92,18 @@ const getTripPassengers = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Get confirmed passengers
-    // ----------------------------------
-
     const bookings = await Booking.find({
       trip: tripId,
       status: "CONFIRMED",
     })
       .populate("customer", "name email phone")
-      .populate("boardingStop")
-      .populate("droppingStop")
       .sort({
         seatNumber: 1,
       });
 
     const passengers = bookings.map((booking) => ({
+      id: booking._id,
+
       bookingNumber: booking.bookingNumber,
 
       passenger: {
@@ -127,9 +125,13 @@ const getTripPassengers = async (req, res) => {
 
       seatNumber: booking.seatNumber,
 
-      boardingStop: booking.boardingStop?.name,
+      boardingStop: trip.route?.stops?.find(
+        (stop) => String(stop._id) === String(booking.boardingStop),
+      )?.name,
 
-      droppingStop: booking.droppingStop?.name,
+      droppingStop: trip.route?.stops?.find(
+        (stop) => String(stop._id) === String(booking.droppingStop),
+      )?.name,
 
       fare: booking.fare,
 
@@ -140,13 +142,18 @@ const getTripPassengers = async (req, res) => {
       paymentMethod: booking.paymentMethod,
     }));
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
 
       trip: {
         id: trip._id,
 
-        route: trip.route?.name,
+        route: trip.route
+          ? {
+              id: trip.route._id,
+              name: trip.route.name,
+            }
+          : null,
 
         date: trip.date,
 
@@ -155,6 +162,8 @@ const getTripPassengers = async (req, res) => {
         arrivalTime: trip.arrivalTime,
 
         vehicleNumber: trip.vehicle?.vehicleNumber,
+
+        totalSeats: trip.vehicle?.totalSeats,
       },
 
       count: passengers.length,
@@ -164,7 +173,7 @@ const getTripPassengers = async (req, res) => {
   } catch (error) {
     console.error("Get trip passengers error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -172,7 +181,7 @@ const getTripPassengers = async (req, res) => {
 };
 
 // ======================================
-// CREATE OFFLINE / COUNTER BOOKING
+// CREATE MULTI-SEAT OFFLINE BOOKING
 // ======================================
 
 const createOfflineBooking = async (req, res) => {
@@ -185,13 +194,13 @@ const createOfflineBooking = async (req, res) => {
       passengerEmail,
       boardingStop,
       droppingStop,
-      seatNumber,
+      seatNumbers,
       paymentMethod = "CASH",
     } = req.body;
 
-    // ----------------------------------
-    // Validate passenger information
-    // ----------------------------------
+    // ======================================
+    // VALIDATE PASSENGER
+    // ======================================
 
     if (!passengerName || !passengerPhone) {
       return res.status(400).json({
@@ -200,20 +209,37 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Validate journey information
-    // ----------------------------------
+    // ======================================
+    // VALIDATE JOURNEY
+    // ======================================
 
-    if (!boardingStop || !droppingStop || !seatNumber) {
+    if (!boardingStop || !droppingStop) {
       return res.status(400).json({
         success: false,
-        message: "boardingStop, droppingStop and seatNumber are required",
+        message: "Boarding and dropping stops are required",
       });
     }
 
-    // ----------------------------------
-    // Validate payment method
-    // ----------------------------------
+    // ======================================
+    // NORMALIZE SEATS
+    // ======================================
+
+    const requestedSeats = Array.isArray(seatNumbers) ? seatNumbers : [];
+
+    const normalizedSeats = [
+      ...new Set(requestedSeats.map((seat) => String(seat).trim())),
+    ];
+
+    if (normalizedSeats.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "At least one seat must be selected",
+      });
+    }
+
+    // ======================================
+    // PAYMENT METHOD
+    // ======================================
 
     if (!["CASH", "COUNTER"].includes(paymentMethod)) {
       return res.status(400).json({
@@ -222,9 +248,9 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Get trip
-    // ----------------------------------
+    // ======================================
+    // GET TRIP
+    // ======================================
 
     const trip = await Trip.findOne({
       _id: tripId,
@@ -240,9 +266,9 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Trip must be scheduled
-    // ----------------------------------
+    // ======================================
+    // TRIP STATUS
+    // ======================================
 
     if (trip.status !== "SCHEDULED") {
       return res.status(400).json({
@@ -251,16 +277,16 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Find route stops
-    // ----------------------------------
+    // ======================================
+    // FIND STOPS
+    // ======================================
 
     const fromStop = trip.route.stops.find(
-      (stop) => stop._id.toString() === boardingStop.toString(),
+      (stop) => String(stop._id) === String(boardingStop),
     );
 
     const toStop = trip.route.stops.find(
-      (stop) => stop._id.toString() === droppingStop.toString(),
+      (stop) => String(stop._id) === String(droppingStop),
     );
 
     if (!fromStop || !toStop) {
@@ -270,9 +296,9 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Validate direction
-    // ----------------------------------
+    // ======================================
+    // VALIDATE DIRECTION
+    // ======================================
 
     if (fromStop.sequence >= toStop.sequence) {
       return res.status(400).json({
@@ -281,26 +307,28 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Validate seat
-    // ----------------------------------
+    // ======================================
+    // VALIDATE SEAT NUMBERS
+    // ======================================
 
-    const requestedSeat = Number(seatNumber);
+    for (const seatNumber of normalizedSeats) {
+      const seat = Number(seatNumber);
 
-    if (
-      !Number.isInteger(requestedSeat) ||
-      requestedSeat < 1 ||
-      requestedSeat > trip.vehicle.totalSeats
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid seat number",
-      });
+      if (
+        !Number.isInteger(seat) ||
+        seat < 1 ||
+        seat > trip.vehicle.totalSeats
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid seat number: ${seatNumber}`,
+        });
+      }
     }
 
-    // ----------------------------------
-    // Get exact fare
-    // ----------------------------------
+    // ======================================
+    // GET FARE
+    // ======================================
 
     const fare = await Fare.findOne({
       trip: tripId,
@@ -315,32 +343,36 @@ const createOfflineBooking = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Check seat availability
-    // ----------------------------------
+    // ======================================
+    // CHECK ALL SEATS BEFORE CREATING ANY
+    // ======================================
 
-    const available = await isSeatAvailable(
-      tripId,
-      String(requestedSeat),
-      fromStop.sequence,
-      toStop.sequence,
-    );
+    for (const seatNumber of normalizedSeats) {
+      const available = await isSeatAvailable(
+        tripId,
+        seatNumber,
+        fromStop.sequence,
+        toStop.sequence,
+      );
 
-    if (!available) {
-      return res.status(409).json({
-        success: false,
-        message: "Selected seat is not available for this journey segment",
-      });
+      if (!available) {
+        return res.status(409).json({
+          success: false,
+          message: `Seat ${seatNumber} is no longer available for this journey segment`,
+        });
+      }
     }
 
-    // ----------------------------------
-    // Create offline booking
-    // ----------------------------------
+    // ======================================
+    // CREATE BOOKINGS
+    // ======================================
 
-    const booking = await Booking.create({
+    const bookingDocuments = normalizedSeats.map((seatNumber) => ({
       bookingNumber: generateBookingNumber(),
 
       customer: null,
+
+      bookedByDriver: req.user.id,
 
       passengerName: passengerName.trim(),
 
@@ -350,7 +382,7 @@ const createOfflineBooking = async (req, res) => {
 
       trip: tripId,
 
-      seatNumber: String(requestedSeat),
+      seatNumber,
 
       boardingStop: fromStop._id,
 
@@ -369,37 +401,79 @@ const createOfflineBooking = async (req, res) => {
       bookingType: "OFFLINE",
 
       paymentMethod,
-    });
+    }));
 
-    emitSeatUpdate({
-      tripId,
+    /*
+     * ordered:true is important when using
+     * multiple documents with Mongoose.
+     */
 
-      seatNumber: booking.seatNumber,
+    const createdBookings = await Booking.create(bookingDocuments);
 
-      status: "BOOKED",
+    // ======================================
+    // EMIT SEAT UPDATE FOR EVERY SEAT
+    // ======================================
 
-      boardingSequence: booking.boardingSequence,
+    for (const booking of createdBookings) {
+      emitSeatUpdate({
+        tripId,
 
-      droppingSequence: booking.droppingSequence,
-    });
+        seatNumber: booking.seatNumber,
 
-    res.status(201).json({
+        status: "BOOKED",
+
+        boardingSequence: booking.boardingSequence,
+
+        droppingSequence: booking.droppingSequence,
+      });
+    }
+
+    // ======================================
+    // TOTAL
+    // ======================================
+
+    const totalFare = createdBookings.reduce(
+      (total, booking) => total + Number(booking.fare || 0),
+      0,
+    );
+
+    // ======================================
+    // RESPONSE
+    // ======================================
+
+    return res.status(201).json({
       success: true,
 
       message: "Offline booking created successfully",
 
       booking: {
-        id: booking._id,
+        passengerName: passengerName.trim(),
 
-        bookingNumber: booking.bookingNumber,
+        passengerPhone: passengerPhone.trim(),
 
-        passengerName: booking.passengerName,
+        passengerEmail: passengerEmail?.trim() || null,
 
-        passengerPhone: booking.passengerPhone,
+        bookings: createdBookings.map((booking) => ({
+          id: booking._id,
 
-        passengerEmail: booking.passengerEmail,
+          bookingNumber: booking.bookingNumber,
 
-        seatNumber: booking.seatNumber,
+          seatNumber: booking.seatNumber,
+
+          fare: booking.fare,
+
+          status: booking.status,
+
+          paymentStatus: booking.paymentStatus,
+
+          bookingType: booking.bookingType,
+
+          paymentMethod: booking.paymentMethod,
+        })),
+
+        totalSeats: createdBookings.length,
+
+        totalFare,
 
         boardingStop: {
           id: fromStop._id,
@@ -410,24 +484,189 @@ const createOfflineBooking = async (req, res) => {
           id: toStop._id,
           name: toStop.name,
         },
-
-        fare: booking.fare,
-
-        status: booking.status,
-
-        paymentStatus: booking.paymentStatus,
-
-        bookingType: booking.bookingType,
-
-        paymentMethod: booking.paymentMethod,
       },
     });
   } catch (error) {
     console.error("Create offline booking error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
+    });
+  }
+};
+
+// ======================================
+// CANCEL DRIVER'S OWN OFFLINE BOOKING
+// ======================================
+
+const cancelDriverBooking = async (req, res) => {
+  try {
+    const { bookingId } = req.params;
+
+    // ======================================
+    // FIND ONLY THIS DRIVER'S BOOKING
+    // ======================================
+
+    const booking = await Booking.findOne({
+      _id: bookingId,
+
+      // Very important:
+      // Driver can only cancel his own booking.
+      bookedByDriver: req.user.id,
+
+      bookingType: "OFFLINE",
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found or this ticket was not created by you",
+      });
+    }
+
+    // ======================================
+    // CHECK STATUS
+    // ======================================
+
+    if (booking.status !== "CONFIRMED") {
+      return res.status(400).json({
+        success: false,
+        message: "Only confirmed bookings can be cancelled",
+      });
+    }
+
+    // ======================================
+    // GET TRIP
+    // ======================================
+
+    const trip = await Trip.findById(booking.trip);
+
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: "Trip not found",
+      });
+    }
+
+    // ======================================
+    // 1 HOUR CANCELLATION RULE
+    // ======================================
+
+    const departureDateTime = new Date(trip.date);
+
+    if (trip.departureTime) {
+      const time = trip.departureTime.trim().toUpperCase();
+
+      let hours;
+      let minutes;
+
+      // Supports 24-hour format: 14:30
+      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        [hours, minutes] = time.split(":").map(Number);
+      } else {
+        // Supports 12-hour format: 02:30 PM
+        const match = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+
+        if (match) {
+          hours = Number(match[1]);
+          minutes = Number(match[2]);
+
+          const period = match[3];
+
+          if (period === "PM" && hours !== 12) {
+            hours += 12;
+          }
+
+          if (period === "AM" && hours === 12) {
+            hours = 0;
+          }
+        }
+      }
+
+      if (hours !== undefined && minutes !== undefined) {
+        departureDateTime.setHours(hours, minutes, 0, 0);
+      }
+    }
+
+    const cutoffMinutes = Number(process.env.CANCELLATION_CUTOFF_MINUTES) || 60;
+
+    const cutoffTime = new Date(
+      departureDateTime.getTime() - cutoffMinutes * 60 * 1000,
+    );
+
+    const now = new Date();
+
+    if (now >= cutoffTime) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "This ticket cannot be cancelled because departure is less than 1 hour away",
+      });
+    }
+
+    // ======================================
+    // CANCEL BOOKING
+    // ======================================
+
+    booking.status = "CANCELLED";
+
+    booking.cancelledAt = new Date();
+
+    /*
+     * Offline booking:
+     *
+     * CASH / COUNTER payments are not
+     * automatically refunded through Razorpay.
+     *
+     * Therefore we do NOT create a Razorpay refund.
+     */
+
+    await booking.save();
+
+    // ======================================
+    // RELEASE SEAT THROUGH SOCKET
+    // ======================================
+
+    emitSeatUpdate({
+      tripId: booking.trip,
+
+      seatNumber: booking.seatNumber,
+
+      status: "AVAILABLE",
+
+      boardingSequence: booking.boardingSequence,
+
+      droppingSequence: booking.droppingSequence,
+    });
+
+    // ======================================
+    // RESPONSE
+    // ======================================
+
+    return res.status(200).json({
+      success: true,
+
+      message: "Your offline ticket has been cancelled successfully",
+
+      booking: {
+        id: booking._id,
+
+        bookingNumber: booking.bookingNumber,
+
+        seatNumber: booking.seatNumber,
+
+        status: booking.status,
+
+        cancelledAt: booking.cancelledAt,
+      },
+    });
+  } catch (error) {
+    console.error("Cancel driver booking error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Unable to cancel booking",
     });
   }
 };
@@ -436,4 +675,5 @@ module.exports = {
   getMyTrips,
   getTripPassengers,
   createOfflineBooking,
+  cancelDriverBooking,
 };

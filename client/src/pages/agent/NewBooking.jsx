@@ -1,14 +1,11 @@
 import { useEffect, useState } from "react";
-
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import api from "../../api/axios";
 
 const NewBooking = () => {
   const { tripId } = useParams();
-
   const location = useLocation();
-
   const navigate = useNavigate();
 
   const [trip, setTrip] = useState(location.state?.trip || null);
@@ -16,13 +13,10 @@ const NewBooking = () => {
   const [seats, setSeats] = useState([]);
 
   const [loading, setLoading] = useState(!trip);
-
   const [loadingSeats, setLoadingSeats] = useState(false);
-
   const [saving, setSaving] = useState(false);
 
   const [error, setError] = useState("");
-
   const [success, setSuccess] = useState(null);
 
   const [form, setForm] = useState({
@@ -31,12 +25,12 @@ const NewBooking = () => {
     passengerEmail: "",
     boardingStop: "",
     droppingStop: "",
-    seatNumber: "",
+    seatNumbers: [],
     paymentMethod: "CASH",
   });
 
   // ======================================
-  // LOAD TRIP IF PAGE WAS DIRECTLY OPENED
+  // LOAD TRIP IF PAGE DIRECTLY OPENED
   // ======================================
 
   useEffect(() => {
@@ -47,6 +41,7 @@ const NewBooking = () => {
     const loadTrip = async () => {
       try {
         setLoading(true);
+        setError("");
 
         const response = await api.get("/driver/trips");
 
@@ -56,7 +51,6 @@ const NewBooking = () => {
 
         if (!foundTrip) {
           setError("Trip not found");
-
           return;
         }
 
@@ -85,54 +79,104 @@ const NewBooking = () => {
       [name]: value,
     }));
 
+    // When journey changes, clear selected seats.
     if (name === "boardingStop" || name === "droppingStop") {
       setForm((current) => ({
         ...current,
         [name]: value,
-        seatNumber: "",
+        seatNumbers: [],
       }));
     }
   };
 
   // ======================================
-  // LOAD AVAILABLE SEATS
+  // LOAD SEAT AVAILABILITY
   // ======================================
 
-  useEffect(() => {
+  const loadSeats = async () => {
     if (!form.boardingStop || !form.droppingStop) {
       setSeats([]);
-
       return;
     }
 
-    const loadSeats = async () => {
-      try {
-        setLoadingSeats(true);
+    try {
+      setLoadingSeats(true);
+      setError("");
 
-        setError("");
+      const response = await api.get(`/trips/${tripId}/seats`, {
+        params: {
+          fromStop: form.boardingStop,
+          toStop: form.droppingStop,
+        },
+      });
 
-        const response = await api.get(`/trips/${tripId}/seats`, {
-          params: {
-            fromStop: form.boardingStop,
+      setSeats(response.data?.seats || []);
 
-            toStop: form.droppingStop,
-          },
-        });
+      // Remove seats that are no longer available.
+      const availableSeatNumbers = new Set(
+        (response.data?.seats || [])
+          .filter((seat) => seat.status === "AVAILABLE")
+          .map((seat) => String(seat.seatNumber)),
+      );
 
-        setSeats(response.data.seats || []);
-      } catch (error) {
-        console.error("Load seats error:", error);
+      setForm((current) => ({
+        ...current,
+        seatNumbers: current.seatNumbers.filter((seatNumber) =>
+          availableSeatNumbers.has(String(seatNumber)),
+        ),
+      }));
+    } catch (error) {
+      console.error("Load seats error:", error);
 
-        setSeats([]);
+      setSeats([]);
 
-        setError(error.response?.data?.message || "Unable to load seats");
-      } finally {
-        setLoadingSeats(false);
-      }
-    };
+      setError(error.response?.data?.message || "Unable to load seats");
+    } finally {
+      setLoadingSeats(false);
+    }
+  };
 
+  useEffect(() => {
     loadSeats();
   }, [tripId, form.boardingStop, form.droppingStop]);
+
+  // ======================================
+  // SELECT / UNSELECT SEAT
+  // ======================================
+
+  const handleSeatSelect = (seat) => {
+    if (seat.status !== "AVAILABLE") {
+      return;
+    }
+
+    const seatNumber = String(seat.seatNumber);
+
+    setForm((current) => {
+      const alreadySelected = current.seatNumbers.includes(seatNumber);
+
+      return {
+        ...current,
+        seatNumbers: alreadySelected
+          ? current.seatNumbers.filter((item) => item !== seatNumber)
+          : [...current.seatNumbers, seatNumber],
+      };
+    });
+  };
+
+  // ======================================
+  // FARE
+  // ======================================
+
+  /*
+   * The backend calculates the exact fare for
+   * the selected journey.
+   *
+   * Seat availability does not currently return
+   * fare, so we do not guess the fare here.
+   *
+   * The backend response after booking contains
+   * the actual fare for each booking.
+   */
 
   // ======================================
   // SUBMIT BOOKING
@@ -145,25 +189,21 @@ const NewBooking = () => {
 
     if (!form.passengerName.trim()) {
       setError("Passenger name is required");
-
       return;
     }
 
     if (!form.passengerPhone.trim()) {
       setError("Passenger phone is required");
-
       return;
     }
 
     if (!form.boardingStop || !form.droppingStop) {
       setError("Please select boarding and dropping stops");
-
       return;
     }
 
-    if (!form.seatNumber) {
-      setError("Please select a seat");
-
+    if (form.seatNumbers.length === 0) {
+      setError("Please select at least one seat");
       return;
     }
 
@@ -172,37 +212,41 @@ const NewBooking = () => {
 
       const response = await api.post(`/driver/trips/${tripId}/bookings`, {
         passengerName: form.passengerName,
-
         passengerPhone: form.passengerPhone,
-
         passengerEmail: form.passengerEmail,
-
         boardingStop: form.boardingStop,
-
         droppingStop: form.droppingStop,
 
-        seatNumber: form.seatNumber,
+        // IMPORTANT:
+        // Multiple seats are now sent.
+        seatNumbers: form.seatNumbers,
 
         paymentMethod: form.paymentMethod,
       });
 
       setSuccess(response.data.booking);
 
+      // Clear form after successful booking.
       setForm({
         passengerName: "",
         passengerPhone: "",
         passengerEmail: "",
         boardingStop: "",
         droppingStop: "",
-        seatNumber: "",
+        seatNumbers: [],
         paymentMethod: "CASH",
       });
 
-      setSeats([]);
+      // Reload seat status.
+      await loadSeats();
     } catch (error) {
       console.error("Offline booking error:", error);
 
       setError(error.response?.data?.message || "Unable to create booking");
+
+      // Reload because another booking may have taken
+      // the selected seat.
+      await loadSeats();
     } finally {
       setSaving(false);
     }
@@ -221,7 +265,7 @@ const NewBooking = () => {
   }
 
   // ======================================
-  // ERROR
+  // TRIP NOT FOUND
   // ======================================
 
   if (!trip) {
@@ -232,14 +276,27 @@ const NewBooking = () => {
     );
   }
 
-  const stops = trip.route?.stops || [];
+  const stops = [...(trip.route?.stops || [])].sort(
+    (a, b) => a.sequence - b.sequence,
+  );
+
+  const availableCount = seats.filter(
+    (seat) => seat.status === "AVAILABLE",
+  ).length;
+
+  const bookedCount = seats.filter((seat) => seat.status === "BOOKED").length;
+
+  const lockedCount = seats.filter((seat) => seat.status === "LOCKED").length;
 
   return (
     <main className="page-container agent-booking-page">
-      {/* HEADER */}
+      {/* ======================================
+          HEADER
+          ====================================== */}
 
       <div className="page-heading">
         <button
+          type="button"
           className="back-button"
           onClick={() => navigate("/agent/trips")}
         >
@@ -259,11 +316,11 @@ const NewBooking = () => {
         </p>
       </div>
 
-      {/* ERROR */}
-
       {error && <div className="error-message">{error}</div>}
 
-      {/* SUCCESS */}
+      {/* ======================================
+          SUCCESS
+          ====================================== */}
 
       {success && (
         <section className="card booking-success-card">
@@ -271,55 +328,70 @@ const NewBooking = () => {
 
           <p className="eyebrow">BOOKING CONFIRMED</p>
 
-          <h2>{success.bookingNumber}</h2>
+          <h2>Booking Successful</h2>
 
           <div className="booking-success-details">
             <div>
+              <span>Booking(s)</span>
+
+              <strong>
+                {Array.isArray(success.bookings) ? success.bookings.length : 1}
+              </strong>
+            </div>
+
+            <div>
               <span>Passenger</span>
 
-              <strong>{success.passengerName}</strong>
+              <strong>{success.passengerName || "-"}</strong>
             </div>
 
             <div>
-              <span>Phone</span>
+              <span>Seats</span>
 
-              <strong>{success.passengerPhone}</strong>
+              <strong>
+                {Array.isArray(success.bookings)
+                  ? success.bookings.map((item) => item.seatNumber).join(", ")
+                  : success.seatNumber || "-"}
+              </strong>
             </div>
 
             <div>
-              <span>Seat</span>
+              <span>Total Fare</span>
 
-              <strong>{success.seatNumber}</strong>
-            </div>
-
-            <div>
-              <span>Fare</span>
-
-              <strong>₹{success.fare}</strong>
+              <strong>₹{success.totalFare ?? success.fare ?? 0}</strong>
             </div>
           </div>
 
           <div className="form-actions">
             <button
+              type="button"
               className="secondary-button"
               onClick={() => navigate(`/agent/trips/${tripId}/passengers`)}
             >
               View Passengers
             </button>
 
-            <button className="primary-button" onClick={() => setSuccess(null)}>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setSuccess(null)}
+            >
               New Booking
             </button>
           </div>
         </section>
       )}
 
-      {/* BOOKING FORM */}
+      {/* ======================================
+          BOOKING FORM
+          ====================================== */}
 
       {!success && (
         <section className="card">
           <form onSubmit={handleSubmit}>
-            {/* PASSENGER */}
+            {/* ==================================
+                PASSENGER
+                ================================== */}
 
             <div className="form-section">
               <p className="eyebrow">PASSENGER</p>
@@ -365,7 +437,9 @@ const NewBooking = () => {
               </div>
             </div>
 
-            {/* JOURNEY */}
+            {/* ==================================
+                JOURNEY
+                ================================== */}
 
             <div className="form-section">
               <p className="eyebrow">JOURNEY</p>
@@ -383,13 +457,11 @@ const NewBooking = () => {
                   >
                     <option value="">Select boarding stop</option>
 
-                    {stops
-                      .sort((a, b) => a.sequence - b.sequence)
-                      .map((stop) => (
-                        <option key={stop._id} value={stop._id}>
-                          {stop.name}
-                        </option>
-                      ))}
+                    {stops.map((stop) => (
+                      <option key={stop._id} value={stop._id}>
+                        {stop.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -404,15 +476,18 @@ const NewBooking = () => {
                     <option value="">Select dropping stop</option>
 
                     {stops
-                      .filter(
-                        (stop) =>
-                          !form.boardingStop ||
-                          stop.sequence >
-                            (stops.find(
-                              (item) =>
-                                String(item._id) === String(form.boardingStop),
-                            )?.sequence || 0),
-                      )
+                      .filter((stop) => {
+                        if (!form.boardingStop) {
+                          return true;
+                        }
+
+                        const boarding = stops.find(
+                          (item) =>
+                            String(item._id) === String(form.boardingStop),
+                        );
+
+                        return !boarding || stop.sequence > boarding.sequence;
+                      })
                       .map((stop) => (
                         <option key={stop._id} value={stop._id}>
                           {stop.name}
@@ -423,54 +498,98 @@ const NewBooking = () => {
               </div>
             </div>
 
-            {/* SEAT */}
+            {/* ==================================
+                SEAT MAP
+                ================================== */}
 
             <div className="form-section">
-              <p className="eyebrow">SEAT</p>
+              <p className="eyebrow">SEAT MAP</p>
 
-              <h2>Select Seat</h2>
+              <h2>Select Seats</h2>
 
               {!form.boardingStop || !form.droppingStop ? (
                 <p className="form-help">
                   Select boarding and dropping stops first.
                 </p>
               ) : loadingSeats ? (
-                <p className="form-help">Loading available seats...</p>
+                <p className="form-help">Loading seat availability...</p>
               ) : seats.length === 0 ? (
-                <p className="form-help">
-                  No seats available for this journey segment.
-                </p>
+                <p className="form-help">No seats found for this vehicle.</p>
               ) : (
-                <div className="agent-seat-grid">
-                  {seats.map((seat) => {
-                    const seatNumber =
-                      typeof seat === "object" ? seat.seatNumber : seat;
+                <>
+                  {/* LEGEND */}
 
-                    return (
-                      <button
-                        type="button"
-                        key={seatNumber}
-                        className={`agent-seat ${
-                          String(form.seatNumber) === String(seatNumber)
-                            ? "selected"
-                            : ""
-                        }`}
-                        onClick={() =>
-                          setForm((current) => ({
-                            ...current,
-                            seatNumber: String(seatNumber),
-                          }))
-                        }
-                      >
-                        {seatNumber}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <div className="seat-status-legend">
+                    <div>
+                      <span className="seat-legend-dot available-dot" />
+                      Available ({availableCount})
+                    </div>
+
+                    <div>
+                      <span className="seat-legend-dot booked-dot" />
+                      Booked ({bookedCount})
+                    </div>
+
+                    <div>
+                      <span className="seat-legend-dot locked-dot" />
+                      Locked ({lockedCount})
+                    </div>
+
+                    <div>
+                      <span className="seat-legend-dot selected-dot" />
+                      Selected ({form.seatNumbers.length})
+                    </div>
+                  </div>
+
+                  {/* SEAT MAP */}
+
+                  <div className="agent-seat-grid">
+                    {seats.map((seat) => {
+                      const seatNumber = String(seat.seatNumber);
+
+                      const selected = form.seatNumbers.includes(seatNumber);
+
+                      const status = seat.status;
+
+                      return (
+                        <button
+                          type="button"
+                          key={seatNumber}
+                          disabled={status !== "AVAILABLE"}
+                          className={`agent-seat ${status.toLowerCase()} ${
+                            selected ? "selected" : ""
+                          }`}
+                          onClick={() => handleSeatSelect(seat)}
+                        >
+                          <span>{seatNumber}</span>
+
+                          {selected && <small>✓</small>}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* SELECTED */}
+
+                  {form.seatNumbers.length > 0 && (
+                    <div className="selected-seat-summary">
+                      <strong>Selected Seats:</strong>
+
+                      <span>{form.seatNumbers.join(", ")}</span>
+
+                      <span>
+                        {form.seatNumbers.length}{" "}
+                        {form.seatNumbers.length === 1 ? "seat" : "seats"}
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
-            {/* PAYMENT */}
+            {/* ==================================
+                PAYMENT
+                ================================== */}
 
             <div className="form-section">
               <p className="eyebrow">PAYMENT</p>
@@ -483,12 +602,13 @@ const NewBooking = () => {
                 onChange={handleChange}
               >
                 <option value="CASH">Cash</option>
-
                 <option value="COUNTER">Counter</option>
               </select>
             </div>
 
-            {/* ACTIONS */}
+            {/* ==================================
+                ACTIONS
+                ================================== */}
 
             <div className="form-actions">
               <button
@@ -502,9 +622,15 @@ const NewBooking = () => {
               <button
                 type="submit"
                 className="primary-button"
-                disabled={saving}
+                disabled={saving || form.seatNumbers.length === 0}
               >
-                {saving ? "Creating Booking..." : "Confirm Offline Booking"}
+                {saving
+                  ? "Creating Booking..."
+                  : `Confirm Booking${
+                      form.seatNumbers.length > 0
+                        ? ` (${form.seatNumbers.length} Seats)`
+                        : ""
+                    }`}
               </button>
             </div>
           </form>

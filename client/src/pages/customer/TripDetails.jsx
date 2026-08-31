@@ -1,5 +1,11 @@
-import { useEffect, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
+
 import SeatMap from "../../components/SeatMap";
 import socket from "../../socket";
 
@@ -12,43 +18,102 @@ const TripDetails = () => {
 
   const navigate = useNavigate();
 
-  const fromStop = location.state?.fromStop;
+  const [searchParams] = useSearchParams();
 
-  const toStop = location.state?.toStop;
+  // ======================================
+  // JOURNEY INFORMATION
+  // ======================================
+
+  const fromStop = location.state?.fromStop || searchParams.get("from");
+
+  const toStop = location.state?.toStop || searchParams.get("to");
+
+  const searchedDate = location.state?.date || searchParams.get("date");
+
+  // ======================================
+  // STATE
+  // ======================================
 
   const [trip, setTrip] = useState(null);
 
   const [seats, setSeats] = useState([]);
 
-  const [selectedSeat, setSelectedSeat] = useState("");
+  // MULTIPLE SEATS
+  const [selectedSeats, setSelectedSeats] = useState([]);
 
   const [loading, setLoading] = useState(true);
 
+  const [refreshingSeats, setRefreshingSeats] = useState(false);
+
   const [error, setError] = useState("");
 
-  const loadSeats = async () => {
-    try {
-      const response = await api.get(`/trips/${tripId}/seats`, {
-        params: {
-          fromStop,
-          toStop,
-        },
-      });
+  // ======================================
+  // LOAD SEATS
+  // ======================================
 
-      setSeats(response.data.seats || []);
-    } catch (error) {
-      console.error("Seat refresh error:", error);
-    }
-  };
+  const loadSeats = useCallback(
+    async (showLoading = false) => {
+      if (!tripId || !fromStop || !toStop) {
+        return;
+      }
+
+      try {
+        if (showLoading) {
+          setRefreshingSeats(true);
+        }
+
+        const response = await api.get(`/trips/${tripId}/seats`, {
+          params: {
+            fromStop,
+            toStop,
+          },
+        });
+
+        const availableSeats = response.data.seats || [];
+
+        setSeats(availableSeats);
+
+        // ==================================
+        // REMOVE SEATS THAT BECAME UNAVAILABLE
+        // ==================================
+
+        setSelectedSeats((currentSeats) => {
+          const stillAvailable = currentSeats.filter((selectedSeat) => {
+            const seat = availableSeats.find(
+              (item) => item.seatNumber === selectedSeat,
+            );
+
+            return seat && seat.status === "AVAILABLE";
+          });
+
+          return stillAvailable;
+        });
+      } catch (error) {
+        console.error("Seat refresh error:", error);
+
+        if (showLoading) {
+          setError(
+            error.response?.data?.message || "Unable to load seat availability",
+          );
+        }
+      } finally {
+        if (showLoading) {
+          setRefreshingSeats(false);
+        }
+      }
+    },
+    [tripId, fromStop, toStop],
+  );
 
   // ======================================
-  // LOAD TRIP + SEATS
+  // LOAD TRIP
   // ======================================
 
   useEffect(() => {
     const loadTripDetails = async () => {
       try {
         setLoading(true);
+
         setError("");
 
         if (!fromStop || !toStop) {
@@ -56,10 +121,6 @@ const TripDetails = () => {
 
           return;
         }
-
-        // --------------------------
-        // Trip details
-        // --------------------------
 
         const tripResponse = await api.get(`/customer/trips/${tripId}`, {
           params: {
@@ -70,13 +131,9 @@ const TripDetails = () => {
 
         setTrip(tripResponse.data.trip);
 
-        // --------------------------
-        // Seat availability
-        // --------------------------
-
-        await loadSeats();
+        await loadSeats(true);
       } catch (error) {
-        console.error(error);
+        console.error("Load trip details error:", error);
 
         setError(
           error.response?.data?.message || "Unable to load trip details",
@@ -87,28 +144,20 @@ const TripDetails = () => {
     };
 
     loadTripDetails();
-  }, [tripId, fromStop, toStop]);
+  }, [tripId, fromStop, toStop, loadSeats]);
+
+  // ======================================
+  // REAL-TIME SEAT UPDATES
+  // ======================================
 
   useEffect(() => {
     if (!tripId) {
       return;
     }
 
-    // ======================================
-    // CONNECT
-    // ======================================
-
     socket.connect();
 
-    // ======================================
-    // JOIN TRIP ROOM
-    // ======================================
-
     socket.emit("joinTrip", tripId);
-
-    // ======================================
-    // RECEIVE SEAT UPDATE
-    // ======================================
 
     const handleSeatUpdate = (data) => {
       console.log("Real-time seat update:", data);
@@ -117,16 +166,10 @@ const TripDetails = () => {
         return;
       }
 
-      // Re-fetch using the current
-      // customer's journey segment.
-      loadSeats();
+      loadSeats(false);
     };
 
     socket.on("seat:update", handleSeatUpdate);
-
-    // ======================================
-    // CLEANUP
-    // ======================================
 
     return () => {
       socket.emit("leaveTrip", tripId);
@@ -135,179 +178,346 @@ const TripDetails = () => {
 
       socket.disconnect();
     };
-  }, [tripId, fromStop, toStop]);
+  }, [tripId, loadSeats]);
 
   // ======================================
-  // SELECT SEAT
+  // SELECT / DESELECT SEAT
   // ======================================
 
   const handleSeatSelect = (seat) => {
+    if (!seat) {
+      return;
+    }
+
     if (seat.status !== "AVAILABLE") {
       return;
     }
 
-    setSelectedSeat(seat.seatNumber);
+    setError("");
+
+    setSelectedSeats((currentSeats) => {
+      const alreadySelected = currentSeats.includes(seat.seatNumber);
+
+      // Remove seat
+      if (alreadySelected) {
+        return currentSeats.filter(
+          (seatNumber) => seatNumber !== seat.seatNumber,
+        );
+      }
+
+      // Add seat
+      return [...currentSeats, seat.seatNumber];
+    });
   };
+
+  // ======================================
+  // TOTAL FARE
+  // ======================================
+
+  const farePerSeat = Number(trip?.fare) || 0;
+
+  const totalFare = farePerSeat * selectedSeats.length;
 
   // ======================================
   // CONTINUE
   // ======================================
 
   const handleContinue = () => {
-    if (!selectedSeat) {
-      setError("Please select a seat");
+    setError("");
+
+    if (selectedSeats.length === 0) {
+      setError("Please select at least one seat.");
 
       return;
     }
+
+    // ==================================
+    // VERIFY ALL SELECTED SEATS
+    // ==================================
+
+    const unavailableSeat = selectedSeats.find((selectedSeat) => {
+      const seat = seats.find((item) => item.seatNumber === selectedSeat);
+
+      return !seat || seat.status !== "AVAILABLE";
+    });
+
+    if (unavailableSeat) {
+      setSelectedSeats((currentSeats) =>
+        currentSeats.filter((seatNumber) => {
+          const seat = seats.find((item) => item.seatNumber === seatNumber);
+
+          return seat && seat.status === "AVAILABLE";
+        }),
+      );
+
+      setError(
+        `Seat ${unavailableSeat} is no longer available. Please select again.`,
+      );
+
+      return;
+    }
+
+    // ==================================
+    // GO TO SEAT LOCK
+    // ==================================
 
     navigate(`/customer/trips/${tripId}/lock`, {
       state: {
         fromStop,
         toStop,
-        selectedSeat,
+
+        // New multiple-seat field
+        selectedSeats,
+
+        // Backward compatibility
+        selectedSeat: selectedSeats[0],
+
         trip,
+
+        date: searchedDate,
+
+        totalFare,
       },
     });
   };
 
+  // ======================================
+  // BACK TO SEARCH
+  // ======================================
+
+  const handleBackToSearch = () => {
+    navigate("/customer/search", {
+      state: {
+        fromStop,
+        toStop,
+        date: searchedDate,
+        searched: false,
+      },
+    });
+  };
+
+  // ======================================
+  // LOADING
+  // ======================================
+
   if (loading) {
-    return <div>Loading trip details...</div>;
-  }
-
-  if (error) {
     return (
-      <div>
-        <p>{error}</p>
-
-        <button onClick={() => navigate("/customer/search")}>
-          Back to Search
-        </button>
-      </div>
+      <main className="page-container">
+        <div className="loading-state">Loading trip details...</div>
+      </main>
     );
   }
 
+  // ======================================
+  // ERROR
+  // ======================================
+
+  if (error && !trip) {
+    return (
+      <main className="page-container">
+        <div className="error-message">{error}</div>
+
+        <button
+          type="button"
+          className="primary-button"
+          onClick={handleBackToSearch}
+        >
+          ← Back to Search
+        </button>
+      </main>
+    );
+  }
+
+  // ======================================
+  // TRIP NOT FOUND
+  // ======================================
+
   if (!trip) {
-    return <div>Trip not found.</div>;
+    return (
+      <main className="page-container">
+        <div className="empty-state">
+          <div className="empty-icon">🚌</div>
+
+          <h3>Trip not found</h3>
+
+          <p>This trip may no longer be available.</p>
+
+          <button
+            type="button"
+            className="primary-button"
+            onClick={handleBackToSearch}
+          >
+            Back to Search
+          </button>
+        </div>
+      </main>
+    );
   }
 
   return (
     <main className="page-container trip-details-page">
+      {/* ======================================
+          BACK
+          ====================================== */}
+
       <button
+        type="button"
         className="back-button"
-        onClick={() => navigate("/customer/search")}
+        onClick={handleBackToSearch}
       >
         ← Back to search
       </button>
 
-      {/* ================================= */}
-      {/* TRIP HEADER */}
-      {/* ================================= */}
+      {/* ======================================
+          TRIP HEADER
+          ====================================== */}
 
       <section className="trip-header card">
         <div>
           <span className="trip-label">YOUR JOURNEY</span>
 
-          <h1>{trip.route.name}</h1>
+          <h1>{trip.route?.name || "Bus Trip"}</h1>
 
           <div className="journey-route">
-            <strong>{trip.boardingStop.name}</strong>
+            <strong>{trip.boardingStop?.name || fromStop || "-"}</strong>
 
             <span>→</span>
 
-            <strong>{trip.droppingStop.name}</strong>
+            <strong>{trip.droppingStop?.name || toStop || "-"}</strong>
           </div>
         </div>
 
         <div className="trip-price">
-          <span>Total Fare</span>
+          <span>Fare / Seat</span>
 
-          <strong>₹{trip.fare}</strong>
+          <strong>₹{farePerSeat}</strong>
         </div>
       </section>
 
-      {/* ================================= */}
-      {/* TRIP INFO */}
-      {/* ================================= */}
+      {/* ======================================
+          TRIP INFORMATION
+          ====================================== */}
 
       <section className="trip-info-card card">
         <div>
           <span>Date</span>
 
-          <strong>{new Date(trip.date).toLocaleDateString()}</strong>
+          <strong>
+            {trip.date
+              ? new Date(trip.date).toLocaleDateString()
+              : searchedDate
+                ? new Date(searchedDate).toLocaleDateString()
+                : "-"}
+          </strong>
         </div>
 
         <div>
           <span>Departure</span>
 
-          <strong>{trip.departureTime}</strong>
+          <strong>{trip.departureTime || "-"}</strong>
         </div>
 
         <div>
           <span>Arrival</span>
 
-          <strong>{trip.arrivalTime}</strong>
+          <strong>{trip.arrivalTime || "-"}</strong>
         </div>
 
         <div>
           <span>Vehicle</span>
 
-          <strong>{trip.vehicle.type}</strong>
+          <strong>{trip.vehicle?.type || "-"}</strong>
         </div>
 
         <div>
           <span>Vehicle Number</span>
 
-          <strong>{trip.vehicle.vehicleNumber}</strong>
+          <strong>{trip.vehicle?.vehicleNumber || "-"}</strong>
         </div>
       </section>
 
-      {/* ================================= */}
-      {/* SEAT SECTION */}
-      {/* ================================= */}
+      {/* ======================================
+          ERROR
+          ====================================== */}
+
+      {error && <div className="error-message">{error}</div>}
+
+      {/* ======================================
+          SEAT SECTION
+          ====================================== */}
 
       <section className="seat-section">
         <div className="section-heading">
           <div>
             <p className="eyebrow">CHOOSE YOUR SEAT</p>
 
-            <h2>Select a comfortable seat</h2>
+            <h2>Select your seats</h2>
+
+            <p className="seat-selection-help">
+              You can select multiple seats for this journey.
+            </p>
           </div>
 
-          {selectedSeat && (
+          {selectedSeats.length > 0 && (
             <div className="selected-seat-info">
-              <span>Selected seat</span>
+              <span>
+                {selectedSeats.length === 1
+                  ? "Selected seat"
+                  : "Selected seats"}
+              </span>
 
-              <strong>{selectedSeat}</strong>
+              <strong>{selectedSeats.join(", ")}</strong>
             </div>
           )}
         </div>
 
+        {/* ==================================
+            SEAT REFRESH
+            ================================== */}
+
+        {refreshingSeats && (
+          <div className="seat-refresh-message">
+            Updating seat availability...
+          </div>
+        )}
+
+        {/* ==================================
+            SEAT MAP
+            ================================== */}
+
         <SeatMap
           seats={seats}
-          selectedSeat={selectedSeat}
+          selectedSeats={selectedSeats}
+          selectedSeat={selectedSeats[0] || ""}
           onSeatSelect={handleSeatSelect}
         />
       </section>
 
-      {/* ================================= */}
-      {/* BOTTOM ACTION */}
-      {/* ================================= */}
+      {/* ======================================
+          DESKTOP / MOBILE BOOKING BAR
+          ====================================== */}
 
       <div className="booking-action-bar">
-        <div>
-          <span>Total</span>
+        <div className="booking-summary">
+          <span>
+            {selectedSeats.length}{" "}
+            {selectedSeats.length === 1 ? "seat" : "seats"} selected
+          </span>
 
-          <strong>₹{trip.fare}</strong>
+          <strong>₹{totalFare}</strong>
         </div>
 
         <button
-          className="primary-button"
-          disabled={!selectedSeat}
+          type="button"
+          className="primary-button booking-proceed-button"
+          disabled={selectedSeats.length === 0 || refreshingSeats}
           onClick={handleContinue}
         >
-          {selectedSeat
-            ? `Continue with Seat ${selectedSeat}`
-            : "Select a Seat"}
+          {selectedSeats.length === 0
+            ? "Select a Seat"
+            : `Proceed with ${selectedSeats.length} ${
+                selectedSeats.length === 1 ? "Seat" : "Seats"
+              } →`}
         </button>
       </div>
     </main>

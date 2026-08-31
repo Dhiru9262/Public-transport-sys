@@ -3,9 +3,31 @@ import { Link, useLocation } from "react-router-dom";
 const BookingSuccess = () => {
   const location = useLocation();
 
-  const booking = location.state?.booking;
+  /*
+   * New backend response:
+   *
+   * {
+   *   bookings: [
+   *     {...seat 1},
+   *     {...seat 2}
+   *   ]
+   * }
+   *
+   * Keep support for the old single-booking response too.
+   */
 
-  if (!booking) {
+  const stateBookings = location.state?.bookings;
+
+  const singleBooking = location.state?.booking;
+
+  const bookings =
+    Array.isArray(stateBookings) && stateBookings.length > 0
+      ? stateBookings
+      : singleBooking
+        ? [singleBooking]
+        : [];
+
+  if (bookings.length === 0) {
     return (
       <main className="page-container success-page">
         <div className="card empty-state">
@@ -23,8 +45,43 @@ const BookingSuccess = () => {
     );
   }
 
+  // ======================================
+  // COMMON TRIP INFORMATION
+  // ======================================
+
+  const firstBooking = bookings[0];
+
+  // ======================================
+  // TOTAL FARE
+  // ======================================
+
+  const totalFare = bookings.reduce(
+    (total, booking) => total + Number(booking.fare || 0),
+    0,
+  );
+
+  // ======================================
+  // SEAT NUMBERS
+  // ======================================
+
+  const seatNumbers = bookings
+    .map((booking) => booking.seatNumber)
+    .filter(Boolean);
+
+  // ======================================
+  // BOOKING NUMBERS
+  // ======================================
+
+  const bookingNumbers = bookings
+    .map((booking) => booking.bookingNumber)
+    .filter(Boolean);
+
   return (
     <main className="page-container success-page">
+      {/* ====================================== */}
+      {/* SUCCESS HEADER */}
+      {/* ====================================== */}
+
       <div className="success-heading">
         <div className="success-check">✓</div>
 
@@ -32,29 +89,43 @@ const BookingSuccess = () => {
 
         <h1>Booking Confirmed</h1>
 
-        <p>Your seat has been successfully booked.</p>
+        <p>
+          {bookings.length === 1
+            ? "Your seat has been successfully booked."
+            : `${bookings.length} seats have been successfully booked.`}
+        </p>
       </div>
 
-      {/* ============================== */}
-      {/* TICKET */}
-      {/* ============================== */}
+      {/* ====================================== */}
+      {/* MAIN TICKET */}
+      {/* ====================================== */}
 
       <section className="ticket">
+        {/* ================================== */}
+        {/* BOOKING NUMBERS */}
+        {/* ================================== */}
+
         <div className="ticket-top">
           <div>
-            <span>BOOKING NUMBER</span>
+            <span>
+              {bookings.length === 1 ? "BOOKING NUMBER" : "BOOKING NUMBERS"}
+            </span>
 
-            <strong>{booking.bookingNumber}</strong>
+            <strong>{bookingNumbers.join(", ")}</strong>
           </div>
 
           <span className="status-badge status-confirmed">CONFIRMED</span>
         </div>
 
+        {/* ================================== */}
+        {/* ROUTE */}
+        {/* ================================== */}
+
         <div className="ticket-route">
           <div>
             <span>BOARDING</span>
 
-            <strong>{booking.boardingStop}</strong>
+            <strong>{firstBooking.boardingStop || "-"}</strong>
           </div>
 
           <div className="route-line">
@@ -66,71 +137,120 @@ const BookingSuccess = () => {
           <div className="ticket-destination">
             <span>DROPPING</span>
 
-            <strong>{booking.droppingStop}</strong>
+            <strong>{firstBooking.droppingStop || "-"}</strong>
           </div>
         </div>
+
+        {/* ================================== */}
+        {/* JOURNEY DETAILS */}
+        {/* ================================== */}
 
         <div className="ticket-details">
           <div>
             <span>DATE</span>
 
             <strong>
-              {booking.date ? new Date(booking.date).toLocaleDateString() : "-"}
+              {firstBooking.date
+                ? new Date(firstBooking.date).toLocaleDateString()
+                : "-"}
             </strong>
           </div>
 
           <div>
             <span>DEPARTURE</span>
 
-            <strong>{booking.departureTime || "-"}</strong>
+            <strong>{firstBooking.departureTime || "-"}</strong>
           </div>
 
           <div>
+            <span>SEATS</span>
+
+            <strong>{seatNumbers.join(", ") || "-"}</strong>
+          </div>
+
+          <div>
+            <span>TOTAL FARE</span>
+
+            <strong>₹{totalFare}</strong>
+          </div>
+        </div>
+
+        {/* ================================== */}
+        {/* INDIVIDUAL SEATS */}
+        {/* ================================== */}
+
+        <div className="ticket-seat-list">
+          <div className="ticket-seat-list-header">
             <span>SEAT</span>
 
-            <strong>{booking.seatNumber}</strong>
-          </div>
-
-          <div>
             <span>FARE</span>
-
-            <strong>₹{booking.fare}</strong>
-          </div>
-        </div>
-
-        <div className="ticket-divider">
-          <span />
-          <span />
-        </div>
-
-        {/* ============================== */}
-        {/* DRIVER */}
-        {/* ============================== */}
-
-        <div className="ticket-driver">
-          <div>
-            <span>DRIVER</span>
-
-            <strong>{booking.driver?.name || "Assigned driver"}</strong>
           </div>
 
-          {booking.driver?.phone && (
-            <a href={`tel:${booking.driver.phone}`} className="call-driver">
-              📞 Call Driver
-            </a>
-          )}
+          {bookings.map((booking, index) => (
+            <div
+              className="ticket-seat-row"
+              key={booking.id || booking._id || booking.bookingNumber || index}
+            >
+              <strong>Seat {booking.seatNumber}</strong>
+
+              <strong>₹{booking.fare}</strong>
+            </div>
+          ))}
         </div>
+
+        {/* ================================== */}
+        {/* TOTAL */}
+        {/* ================================== */}
 
         <div className="ticket-payment">
-          <span>PAYMENT STATUS</span>
+          <div>
+            <span>
+              {bookings.length} {bookings.length === 1 ? "SEAT" : "SEATS"}
+            </span>
 
-          <strong>{booking.paymentStatus || "PAID"}</strong>
+            <strong>{seatNumbers.join(", ")}</strong>
+          </div>
+
+          <div>
+            <span>PAYMENT</span>
+
+            <strong>{firstBooking.paymentStatus || "PAID"}</strong>
+          </div>
+
+          <div>
+            <span>TOTAL</span>
+
+            <strong>₹{totalFare}</strong>
+          </div>
         </div>
+
+        {/* ================================== */}
+        {/* DRIVER */}
+        {/* ================================== */}
+
+        {firstBooking.driver && (
+          <div className="ticket-driver">
+            <div>
+              <span>DRIVER</span>
+
+              <strong>{firstBooking.driver.name || "Assigned driver"}</strong>
+            </div>
+
+            {firstBooking.driver.phone && (
+              <a
+                href={`tel:${firstBooking.driver.phone}`}
+                className="call-driver"
+              >
+                📞 Call Driver
+              </a>
+            )}
+          </div>
+        )}
       </section>
 
-      {/* ============================== */}
+      {/* ====================================== */}
       {/* ACTIONS */}
-      {/* ============================== */}
+      {/* ====================================== */}
 
       <div className="success-actions">
         <Link to="/customer/bookings" className="primary-button">

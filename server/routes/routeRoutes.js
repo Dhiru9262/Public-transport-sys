@@ -2,6 +2,7 @@ const express = require("express");
 
 const {
   createRoute,
+  createStop,
   getRoutes,
   getRoute,
   updateRoute,
@@ -14,23 +15,46 @@ const allowRoles = require("../middleware/roleMiddleware");
 
 const router = express.Router();
 
-// Create route
-router.post("/", protect, allowRoles("ADMIN"), createRoute);
+// ======================================
+// CREATE STOP
+// ======================================
 
-// Get all routes
-router.get("/", protect, allowRoles("ADMIN", "OWNER"), getRoutes);
+router.post("/stops", protect, allowRoles("ADMIN"), createStop);
 
-// Get all stops
+// ======================================
+// GET ALL STOPS
+// ======================================
 
 router.get("/stops", protect, getAllStops);
 
-// Get one route
+// ======================================
+// CREATE ROUTE
+// ======================================
+
+router.post("/", protect, allowRoles("ADMIN"), createRoute);
+
+// ======================================
+// GET ALL ROUTES
+// ======================================
+
+router.get("/", protect, allowRoles("ADMIN", "OWNER"), getRoutes);
+
+// ======================================
+// GET ONE ROUTE
+// ======================================
+
 router.get("/:id", protect, allowRoles("ADMIN", "OWNER"), getRoute);
 
-// Update route
+// ======================================
+// UPDATE ROUTE
+// ======================================
+
 router.put("/:id", protect, allowRoles("ADMIN"), updateRoute);
 
-// Block / activate route
+// ======================================
+// BLOCK / ACTIVATE ROUTE
+// ======================================
+
 router.patch("/:id/status", protect, allowRoles("ADMIN"), updateRouteStatus);
 
 module.exports = router;

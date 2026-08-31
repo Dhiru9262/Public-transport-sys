@@ -4,6 +4,7 @@ const {
   getMyTrips,
   getTripPassengers,
   createOfflineBooking,
+  cancelDriverBooking,
 } = require("../controllers/driverBookingController");
 
 const protect = require("../middleware/authMiddleware");
@@ -12,10 +13,16 @@ const allowRoles = require("../middleware/roleMiddleware");
 
 const router = express.Router();
 
-// Assigned trips
+// ======================================
+// ASSIGNED TRIPS
+// ======================================
+
 router.get("/trips", protect, allowRoles("AGENT"), getMyTrips);
 
-// Passenger list
+// ======================================
+// PASSENGERS
+// ======================================
+
 router.get(
   "/trips/:tripId/passengers",
   protect,
@@ -23,11 +30,26 @@ router.get(
   getTripPassengers,
 );
 
+// ======================================
+// CREATE OFFLINE BOOKING
+// ======================================
+
 router.post(
   "/trips/:tripId/bookings",
   protect,
   allowRoles("AGENT"),
   createOfflineBooking,
+);
+
+// ======================================
+// CANCEL DRIVER'S OWN BOOKING
+// ======================================
+
+router.delete(
+  "/bookings/:bookingId",
+  protect,
+  allowRoles("AGENT"),
+  cancelDriverBooking,
 );
 
 module.exports = router;

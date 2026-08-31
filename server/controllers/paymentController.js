@@ -1,10 +1,13 @@
 const mongoose = require("mongoose");
+
 const Payment = require("../models/Payment");
 const SeatLock = require("../models/SeatLock");
 const Booking = require("../models/Booking");
 const Trip = require("../models/Trip");
 const Fare = require("../models/Fare");
+
 const { emitSeatUpdate } = require("../socket/seatSocket");
+
 const { createNotification } = require("../services/notificationService");
 
 const {
@@ -15,44 +18,117 @@ const {
 const generateBookingNumber = require("../utils/generateBookingNumber");
 
 // ======================================
+// FORMAT BOOKING RESPONSE
+// ======================================
+
+const formatBookingResponse = (booking, trip) => {
+  const currentTrip = trip || booking.trip;
+
+  const boardingStop = currentTrip?.route?.stops?.find(
+    (stop) => stop._id.toString() === booking.boardingStop.toString(),
+  );
+
+  const droppingStop = currentTrip?.route?.stops?.find(
+    (stop) => stop._id.toString() === booking.droppingStop.toString(),
+  );
+
+  return {
+    id: booking._id,
+
+    bookingNumber: booking.bookingNumber,
+
+    tripId: currentTrip?._id,
+
+    seatNumber: booking.seatNumber,
+
+    boardingStop: boardingStop?.name || null,
+
+    droppingStop: droppingStop?.name || null,
+
+    fare: booking.fare,
+
+    status: booking.status,
+
+    paymentStatus: booking.paymentStatus,
+
+    driver: currentTrip?.driver
+      ? {
+          name: currentTrip.driver.name,
+
+          phone: currentTrip.driver.phone,
+
+          email: currentTrip.driver.email,
+        }
+      : null,
+  };
+};
+
+// ======================================
 // CREATE PAYMENT ORDER
 // ======================================
 
 const createOrder = async (req, res) => {
   try {
-    const { lockId } = req.body;
+    const { lockIds, lockId } = req.body;
 
-    if (!lockId) {
+    // ==================================
+    // BACKWARD COMPATIBILITY
+    // ==================================
+
+    const requestedLockIds =
+      Array.isArray(lockIds) && lockIds.length > 0
+        ? lockIds
+        : lockId
+          ? [lockId]
+          : [];
+
+    if (requestedLockIds.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "lockId is required",
+        message: "lockIds are required",
       });
     }
 
-    // ----------------------------------
-    // Find customer's lock
-    // ----------------------------------
+    // ==================================
+    // REMOVE DUPLICATES
+    // ==================================
 
-    const lock = await SeatLock.findOne({
-      _id: lockId,
+    const uniqueLockIds = [
+      ...new Set(requestedLockIds.map((id) => String(id))),
+    ];
+
+    // ==================================
+    // FIND ACTIVE LOCKS
+    // ==================================
+
+    const locks = await SeatLock.find({
+      _id: {
+        $in: uniqueLockIds,
+      },
+
       customer: req.user.id,
+
       expiresAt: {
         $gt: new Date(),
       },
     });
 
-    if (!lock) {
-      return res.status(404).json({
+    // ==================================
+    // ALL LOCKS MUST EXIST
+    // ==================================
+
+    if (locks.length !== uniqueLockIds.length) {
+      return res.status(400).json({
         success: false,
-        message: "Seat lock not found or expired",
+        message: "One or more seat locks are missing or expired",
       });
     }
 
-    // ----------------------------------
-    // Get trip
-    // ----------------------------------
+    // ==================================
+    // GET TRIP
+    // ==================================
 
-    const trip = await Trip.findById(lock.trip)
+    const trip = await Trip.findById(locks[0].trip)
       .populate("route")
       .populate("vehicle");
 
@@ -63,6 +139,26 @@ const createOrder = async (req, res) => {
       });
     }
 
+    // ==================================
+    // MAKE SURE ALL LOCKS
+    // BELONG TO SAME TRIP
+    // ==================================
+
+    const invalidTripLock = locks.some(
+      (lock) => lock.trip.toString() !== trip._id.toString(),
+    );
+
+    if (invalidTripLock) {
+      return res.status(400).json({
+        success: false,
+        message: "All selected seats must belong to the same trip",
+      });
+    }
+
+    // ==================================
+    // TRIP STATUS
+    // ==================================
+
     if (trip.status !== "SCHEDULED") {
       return res.status(400).json({
         success: false,
@@ -70,61 +166,70 @@ const createOrder = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Find exact fare
-    // ----------------------------------
+    // ==================================
+    // CALCULATE TOTAL FARE
+    // ==================================
 
-    const fromStop = trip.route.stops.find(
-      (stop) => stop.sequence === lock.boardingSequence,
-    );
+    let totalAmount = 0;
 
-    const toStop = trip.route.stops.find(
-      (stop) => stop.sequence === lock.droppingSequence,
-    );
+    for (const lock of locks) {
+      const fromStop = trip.route.stops.find(
+        (stop) => stop.sequence === lock.boardingSequence,
+      );
 
-    if (!fromStop || !toStop) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid journey segment",
+      const toStop = trip.route.stops.find(
+        (stop) => stop.sequence === lock.droppingSequence,
+      );
+
+      if (!fromStop || !toStop) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid journey segment",
+        });
+      }
+
+      const fare = await Fare.findOne({
+        trip: trip._id,
+
+        fromStop: fromStop._id,
+
+        toStop: toStop._id,
       });
+
+      if (!fare) {
+        return res.status(400).json({
+          success: false,
+          message: `Fare not configured for seat ${lock.seatNumber}`,
+        });
+      }
+
+      totalAmount += fare.amount;
     }
 
-    const fare = await Fare.findOne({
-      trip: trip._id,
-      fromStop: fromStop._id,
-      toStop: toStop._id,
-    });
-
-    if (!fare) {
-      return res.status(400).json({
-        success: false,
-        message: "Fare not configured",
-      });
-    }
-
-    // ----------------------------------
-    // Create Razorpay order
-    // ----------------------------------
+    // ==================================
+    // CREATE RAZORPAY ORDER
+    // ==================================
 
     const receipt = `trip_${trip._id}_${Date.now()}`;
 
     const razorpayOrder = await createPaymentOrder({
-      amount: fare.amount,
+      amount: totalAmount,
+
       receipt,
     });
 
-    // ----------------------------------
-    // Store payment
-    // ----------------------------------
+    // ==================================
+    // CREATE PAYMENT RECORD
+    // ==================================
 
     const payment = await Payment.create({
-      booking: null,
+      bookings: [],
 
-      lock: lock._id,
+      locks: locks.map((lock) => lock._id),
 
       customer: req.user.id,
 
-      amount: fare.amount,
+      amount: totalAmount,
 
       currency: "INR",
 
@@ -133,25 +238,31 @@ const createOrder = async (req, res) => {
       status: "CREATED",
     });
 
-    res.status(201).json({
+    // ==================================
+    // RESPONSE
+    // ==================================
+
+    return res.status(201).json({
       success: true,
 
       payment: {
         id: payment._id,
 
-        amount: fare.amount,
+        amount: totalAmount,
 
         currency: "INR",
 
         razorpayOrderId: razorpayOrder.id,
 
         razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+
+        lockIds: locks.map((lock) => lock._id),
       },
     });
   } catch (error) {
     console.error("Create payment order error:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
@@ -159,16 +270,32 @@ const createOrder = async (req, res) => {
 };
 
 // ======================================
-// VERIFY PAYMENT + CONFIRM BOOKING
+// VERIFY PAYMENT + CONFIRM BOOKINGS
 // ======================================
 
 const verifyPayment = async (req, res) => {
   try {
-    const { lockId, razorpayPaymentId, razorpayOrderId, razorpaySignature } =
-      req.body;
+    const {
+      lockIds,
+      lockId,
+      razorpayPaymentId,
+      razorpayOrderId,
+      razorpaySignature,
+    } = req.body;
+
+    // ==================================
+    // NORMALIZE LOCK IDS
+    // ==================================
+
+    const requestedLockIds =
+      Array.isArray(lockIds) && lockIds.length > 0
+        ? lockIds
+        : lockId
+          ? [lockId]
+          : [];
 
     if (
-      !lockId ||
+      requestedLockIds.length === 0 ||
       !razorpayPaymentId ||
       !razorpayOrderId ||
       !razorpaySignature
@@ -179,33 +306,26 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Find customer's active lock
-    // ----------------------------------
+    // ==================================
+    // REMOVE DUPLICATES
+    // ==================================
 
-    const lock = await SeatLock.findOne({
-      _id: lockId,
-      customer: req.user.id,
-      expiresAt: {
-        $gt: new Date(),
-      },
-    });
+    const uniqueLockIds = [
+      ...new Set(requestedLockIds.map((id) => String(id))),
+    ];
 
-    if (!lock) {
-      return res.status(400).json({
-        success: false,
-        message: "Seat lock expired or not found",
-      });
-    }
-
-    // ----------------------------------
-    // Find payment using OUR database
-    // ----------------------------------
+    // ==================================
+    // FIND PAYMENT
+    // ==================================
 
     const payment = await Payment.findOne({
       razorpayOrderId,
+
       customer: req.user.id,
-      lock: lock._id,
+
+      locks: {
+        $all: uniqueLockIds,
+      },
     });
 
     if (!payment) {
@@ -215,10 +335,9 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Important:
-    // Don't trust order ID from browser
-    // ----------------------------------
+    // ==================================
+    // VERIFY RAZORPAY SIGNATURE
+    // ==================================
 
     const validSignature = verifyPaymentSignature({
       orderId: payment.razorpayOrderId,
@@ -235,83 +354,66 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Prevent duplicate confirmation
-    // ----------------------------------
+    // ==================================
+    // IDEMPOTENCY
+    // ==================================
 
-    // if (payment.status === "PAID") {
-    //   return res.status(200).json({
-    //     success: true,
-    //     message: "Payment was already verified",
-    //   });
-    // }
+    if (
+      payment.status === "PAID" &&
+      Array.isArray(payment.bookings) &&
+      payment.bookings.length > 0
+    ) {
+      const existingBookings = await Booking.find({
+        _id: {
+          $in: payment.bookings,
+        },
 
-    if (payment.status === "PAID" && payment.booking) {
-      const existingBooking = await require("../models/Booking")
-        .findById(payment.booking)
-        .populate({
-          path: "trip",
-          populate: {
-            path: "driver",
-            select: "name phone email",
-          },
-        });
+        customer: req.user.id,
+      });
 
-      if (existingBooking) {
-        const trip = existingBooking.trip;
+      const trip = await Trip.findById(existingBookings[0]?.trip)
+        .populate("route")
+        .populate("driver", "name email phone");
 
-        const boardingStop = trip.route?.stops?.find(
-          (stop) =>
-            stop._id.toString() === existingBooking.boardingStop.toString(),
-        );
+      return res.status(200).json({
+        success: true,
 
-        const droppingStop = trip.route?.stops?.find(
-          (stop) =>
-            stop._id.toString() === existingBooking.droppingStop.toString(),
-        );
+        message: "Payment was already verified",
 
-        return res.status(200).json({
-          success: true,
-
-          message: "Payment was already verified",
-
-          booking: {
-            id: existingBooking._id,
-
-            bookingNumber: existingBooking.bookingNumber,
-
-            tripId: existingBooking.trip._id,
-
-            seatNumber: existingBooking.seatNumber,
-
-            boardingStop: boardingStop ? boardingStop.name : null,
-
-            droppingStop: droppingStop ? droppingStop.name : null,
-
-            fare: existingBooking.fare,
-
-            status: existingBooking.status,
-
-            paymentStatus: existingBooking.paymentStatus,
-
-            driver: trip.driver
-              ? {
-                  name: trip.driver.name,
-
-                  phone: trip.driver.phone,
-
-                  email: trip.driver.email,
-                }
-              : null,
-          },
-        });
-      }
+        bookings: existingBookings.map((booking) =>
+          formatBookingResponse(booking, trip),
+        ),
+      });
     }
-    // ----------------------------------
-    // Get trip
-    // ----------------------------------
 
-    const trip = await Trip.findById(lock.trip)
+    // ==================================
+    // FIND ACTIVE LOCKS
+    // ==================================
+
+    const locks = await SeatLock.find({
+      _id: {
+        $in: uniqueLockIds,
+      },
+
+      customer: req.user.id,
+
+      expiresAt: {
+        $gt: new Date(),
+      },
+    });
+
+    if (locks.length !== uniqueLockIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: "One or more seat locks have expired or were not found",
+      });
+    }
+
+    // ==================================
+    // GET TRIP
+    // ==================================
+
+    const trip = await Trip.findById(locks[0].trip)
       .populate("route")
       .populate("vehicle")
       .populate("driver", "name email phone");
@@ -323,139 +425,206 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // ----------------------------------
-    // Get stops
-    // ----------------------------------
+    // ==================================
+    // ALL LOCKS SAME TRIP
+    // ==================================
 
-    const boardingStop = trip.route.stops.find(
-      (stop) => stop.sequence === lock.boardingSequence,
+    const invalidTripLock = locks.some(
+      (lock) => lock.trip.toString() !== trip._id.toString(),
     );
 
-    const droppingStop = trip.route.stops.find(
-      (stop) => stop.sequence === lock.droppingSequence,
-    );
-
-    if (!boardingStop || !droppingStop) {
+    if (invalidTripLock) {
       return res.status(400).json({
         success: false,
-        message: "Journey segment no longer exists",
+        message: "All selected seats must belong to the same trip",
       });
     }
 
-    // ----------------------------------
-    // Verify exact fare again
-    // ----------------------------------
+    // ==================================
+    // TRIP STATUS
+    // ==================================
 
-    const fare = await Fare.findOne({
-      trip: trip._id,
-      fromStop: boardingStop._id,
-      toStop: droppingStop._id,
-    });
-
-    if (!fare) {
+    if (trip.status !== "SCHEDULED") {
       return res.status(400).json({
         success: false,
-        message: "Fare not found",
+        message: "Trip is no longer available",
       });
     }
 
-    // ----------------------------------
-    // Verify amount
-    // ----------------------------------
+    // ==================================
+    // VERIFY EACH FARE
+    // ==================================
 
-    if (fare.amount !== payment.amount) {
+    const bookingData = [];
+
+    let calculatedTotal = 0;
+
+    for (const lock of locks) {
+      const boardingStop = trip.route.stops.find(
+        (stop) => stop.sequence === lock.boardingSequence,
+      );
+
+      const droppingStop = trip.route.stops.find(
+        (stop) => stop.sequence === lock.droppingSequence,
+      );
+
+      if (!boardingStop || !droppingStop) {
+        return res.status(400).json({
+          success: false,
+          message: "Journey segment no longer exists",
+        });
+      }
+
+      const fare = await Fare.findOne({
+        trip: trip._id,
+
+        fromStop: boardingStop._id,
+
+        toStop: droppingStop._id,
+      });
+
+      if (!fare) {
+        return res.status(400).json({
+          success: false,
+          message: `Fare not found for seat ${lock.seatNumber}`,
+        });
+      }
+
+      calculatedTotal += fare.amount;
+
+      bookingData.push({
+        lock,
+
+        boardingStop,
+
+        droppingStop,
+
+        fare,
+      });
+    }
+
+    // ==================================
+    // VERIFY PAYMENT AMOUNT
+    // ==================================
+
+    if (calculatedTotal !== payment.amount) {
       return res.status(400).json({
         success: false,
         message: "Payment amount does not match booking fare",
       });
     }
 
-    // ======================================
+    // ==================================
     // ATOMIC BOOKING CONFIRMATION
-    // ======================================
+    // ==================================
 
     const session = await mongoose.startSession();
 
-    let booking;
+    let bookings = [];
+
     let bookingAlreadyExists = false;
 
     try {
       await session.withTransaction(async () => {
-        // ----------------------------------
-        // Re-check payment inside transaction
-        // ----------------------------------
+        // ==============================
+        // RELOAD PAYMENT
+        // ==============================
 
-        const paymentInTransaction = await Payment.findOne({
-          _id: payment._id,
-        }).session(session);
+        const paymentInTransaction = await Payment.findById(
+          payment._id,
+        ).session(session);
 
         if (!paymentInTransaction) {
           throw new Error("PAYMENT_NOT_FOUND");
         }
 
-        // ----------------------------------
-        // If another request already created
-        // the booking, use that booking
-        // ----------------------------------
+        // ==============================
+        // DUPLICATE REQUEST
+        // ==============================
 
-        if (paymentInTransaction.booking) {
-          const existingBooking = await Booking.findById(
-            paymentInTransaction.booking,
-          ).session(session);
+        if (
+          paymentInTransaction.status === "PAID" &&
+          paymentInTransaction.bookings?.length > 0
+        ) {
+          const existingBookings = await Booking.find({
+            _id: {
+              $in: paymentInTransaction.bookings,
+            },
+          }).session(session);
 
-          if (existingBooking) {
-            booking = existingBooking;
-            bookingAlreadyExists = true;
-            return;
-          }
+          bookings = existingBookings;
+
+          bookingAlreadyExists = true;
+
+          return;
         }
 
-        // ----------------------------------
-        // Create booking
-        // ----------------------------------
+        // ==============================
+        // RE-CHECK LOCKS
+        // ==============================
 
-        const bookings = await Booking.create(
-          [
-            {
-              bookingNumber: generateBookingNumber(),
-
-              customer: req.user.id,
-
-              trip: trip._id,
-
-              seatNumber: lock.seatNumber,
-
-              boardingStop: boardingStop._id,
-
-              droppingStop: droppingStop._id,
-
-              boardingSequence: lock.boardingSequence,
-
-              droppingSequence: lock.droppingSequence,
-
-              fare: fare.amount,
-
-              status: "CONFIRMED",
-
-              paymentStatus: "PAID",
-
-              bookingType: "ONLINE",
-
-              paymentMethod: "RAZORPAY",
-            },
-          ],
-          {
-            session,
+        const activeLocks = await SeatLock.find({
+          _id: {
+            $in: uniqueLockIds,
           },
+
+          customer: req.user.id,
+
+          expiresAt: {
+            $gt: new Date(),
+          },
+        }).session(session);
+
+        if (activeLocks.length !== uniqueLockIds.length) {
+          throw new Error("SEAT_LOCK_EXPIRED");
+        }
+
+        // ==============================
+        // CREATE ONE BOOKING PER SEAT
+        // ==============================
+
+        const documents = bookingData.map(
+          ({ lock, boardingStop, droppingStop, fare }) => ({
+            bookingNumber: generateBookingNumber(),
+
+            customer: req.user.id,
+
+            trip: trip._id,
+
+            seatNumber: lock.seatNumber,
+
+            boardingStop: boardingStop._id,
+
+            droppingStop: droppingStop._id,
+
+            boardingSequence: lock.boardingSequence,
+
+            droppingSequence: lock.droppingSequence,
+
+            fare: fare.amount,
+
+            status: "CONFIRMED",
+
+            paymentStatus: "PAID",
+
+            bookingType: "ONLINE",
+
+            paymentMethod: "RAZORPAY",
+          }),
         );
 
-        booking = bookings[0];
+        bookings = await Booking.create(documents, {
+          session,
+          ordered: true,
+        });
 
-        // ----------------------------------
-        // Update payment
-        // ----------------------------------
+        // ==============================
+        // UPDATE PAYMENT
+        // ==============================
 
-        paymentInTransaction.booking = booking._id;
+        paymentInTransaction.bookings = bookings.map((booking) => booking._id);
+
+        paymentInTransaction.locks = uniqueLockIds;
 
         paymentInTransaction.razorpayPaymentId = razorpayPaymentId;
 
@@ -467,13 +636,16 @@ const verifyPayment = async (req, res) => {
           session,
         });
 
-        // ----------------------------------
-        // Delete seat lock
-        // ----------------------------------
+        // ==============================
+        // DELETE ALL LOCKS
+        // ==============================
 
-        await SeatLock.deleteOne(
+        await SeatLock.deleteMany(
           {
-            _id: lock._id,
+            _id: {
+              $in: uniqueLockIds,
+            },
+
             customer: req.user.id,
           },
           {
@@ -484,98 +656,124 @@ const verifyPayment = async (req, res) => {
     } finally {
       await session.endSession();
     }
+
     // ======================================
-    // CREATE CUSTOMER NOTIFICATIONS
+    // NOTIFICATIONS + SOCKET UPDATES
     // ======================================
 
     if (!bookingAlreadyExists) {
-      await createNotification({
-        user: booking.customer,
-        type: "PAYMENT_SUCCESS",
-        title: "Payment successful",
-        message: `Payment for booking ${booking.bookingNumber} was successful.`,
-        booking: booking._id,
-        trip: trip._id,
-      });
+      for (const booking of bookings) {
+        // ==============================
+        // PAYMENT SUCCESS
+        // ==============================
 
-      await createNotification({
-        user: booking.customer,
-        type: "BOOKING_CONFIRMED",
-        title: "Booking confirmed",
-        message: `Your booking ${booking.bookingNumber} has been confirmed.`,
-        booking: booking._id,
-        trip: trip._id,
-      });
+        await createNotification({
+          user: booking.customer,
 
-      await createNotification({
-        user: booking.customer,
-        type: "TICKET_GENERATED",
-        title: "Ticket generated",
-        message: `Your ticket for booking ${booking.bookingNumber} is ready.`,
-        booking: booking._id,
-        trip: trip._id,
-      });
+          type: "PAYMENT_SUCCESS",
+
+          title: "Payment successful",
+
+          message: `Payment for booking ${booking.bookingNumber} was successful.`,
+
+          booking: booking._id,
+
+          trip: trip._id,
+        });
+
+        // ==============================
+        // BOOKING CONFIRMED
+        // ==============================
+
+        await createNotification({
+          user: booking.customer,
+
+          type: "BOOKING_CONFIRMED",
+
+          title: "Booking confirmed",
+
+          message: `Your booking ${booking.bookingNumber} has been confirmed.`,
+
+          booking: booking._id,
+
+          trip: trip._id,
+        });
+
+        // ==============================
+        // TICKET GENERATED
+        // ==============================
+
+        await createNotification({
+          user: booking.customer,
+
+          type: "TICKET_GENERATED",
+
+          title: "Ticket generated",
+
+          message: `Your ticket for booking ${booking.bookingNumber} is ready.`,
+
+          booking: booking._id,
+
+          trip: trip._id,
+        });
+
+        // ==============================
+        // REAL-TIME SEAT UPDATE
+        // ==============================
+
+        emitSeatUpdate({
+          tripId: trip._id,
+
+          seatNumber: booking.seatNumber,
+
+          status: "BOOKED",
+
+          boardingSequence: booking.boardingSequence,
+
+          droppingSequence: booking.droppingSequence,
+        });
+      }
     }
-    // ----------------------------------
-    // Delete lock
-    // ----------------------------------
 
-    // await SeatLock.deleteOne({
-    //   _id: lock._id,
-    // });
+    // ======================================
+    // RESPONSE
+    // ======================================
 
-    emitSeatUpdate({
-      tripId: trip._id,
-
-      seatNumber: booking.seatNumber,
-
-      status: "BOOKED",
-
-      boardingSequence: booking.boardingSequence,
-
-      droppingSequence: booking.droppingSequence,
-    });
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
 
-      message: "Payment verified and booking confirmed",
+      message: "Payment verified and bookings confirmed",
 
-      booking: {
-        id: booking._id,
-
-        bookingNumber: booking.bookingNumber,
-
-        tripId: trip._id,
-
-        seatNumber: booking.seatNumber,
-
-        boardingStop: boardingStop.name,
-
-        droppingStop: droppingStop.name,
-
-        fare: booking.fare,
-
-        status: booking.status,
-
-        paymentStatus: booking.paymentStatus,
-
-        driver: {
-          name: trip.driver.name,
-
-          phone: trip.driver.phone,
-        },
-      },
+      bookings: bookings.map((booking) => formatBookingResponse(booking, trip)),
     });
   } catch (error) {
     console.error("Verify payment error:", error);
 
-    res.status(500).json({
+    if (error.message === "SEAT_LOCK_EXPIRED") {
+      return res.status(409).json({
+        success: false,
+        message:
+          "One or more selected seats have expired. Please select your seats again.",
+      });
+    }
+
+    if (error.message === "PAYMENT_NOT_FOUND") {
+      return res.status(404).json({
+        success: false,
+        message: "Payment record not found",
+      });
+    }
+
+    return res.status(500).json({
       success: false,
       message: "Server error",
     });
   }
 };
+
+// ======================================
+// EXPORTS
+// ======================================
 
 module.exports = {
   createOrder,
